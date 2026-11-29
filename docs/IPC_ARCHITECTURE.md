@@ -25,6 +25,7 @@ Graph queries send only a registered `projectId` plus strict, normalized relativ
 - `projects.importFolder()`, `confirmImport(selectionId)`, and `cancelImport(selectionId)` provide native folder selection and explicit registration confirmation.
 - `projects.list()`, `getById(id)`, and `getActive()` read project registry data.
 - `projects.setActive(id)`, `refresh(id)`, and `remove(id)` update project-management state. Removal deletes the RepoLens registration and that project's saved scan summaries, never the project files.
+- `projects.revealSourceFile(projectId, relativePath)` accepts only a normalized project-relative path. Main resolves both the registered project root and target with `realpath`, rejects traversal and symlinks that escape the root, requires a regular file, then asks Electron to reveal that file in the system file manager; it does not read or return source contents.
 - `settings.get()`, `update(settings)`, and `reset()` manage the separate local settings file.
 - `scans.start(projectId, config?)` returns the validated full `ScanResult` for the current scan (per-file metadata and hashes included, no contents).
 - `scans.cancel(scanId)` requests cooperative cancellation and returns a structured acknowledgement. The worker result is saved in history with its actual completion state; a completion already in flight can win the race with cancellation.
@@ -42,7 +43,7 @@ Phase 5 graph construction is available through the core engine and secure bridg
 
 ## Validation and errors
 
-- Main validates channel names, exact payload objects, UUID project/scan/analysis IDs, strict settings, scan options, and sensitive-file risk acknowledgement before invoking services.
+- Main validates channel names, exact payload objects, UUID project/scan/analysis IDs, normalized project-relative source paths, strict settings, scan options, and sensitive-file risk acknowledgement before invoking services.
 - Worker messages/results and progress are parsed against the shared schemas. Preload validates main-process responses and progress events before Angular receives them.
 - Known filesystem, project, scan/analysis-concurrency, unavailable-inventory, and lifecycle errors map to structured, user-safe `AppError` values. Unexpected errors are logged in the main process and return a generic message without exposing stack traces or file contents.
 - IPC from an untrusted frame is rejected before payload handling. Scan, analysis, or graph progress-listener exceptions cannot interrupt their work.

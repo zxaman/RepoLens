@@ -43,6 +43,10 @@ export interface RepoLensAPI {
     setActive(id: string): Promise<Result<Project>>;
     remove(id: string): Promise<Result<{ readonly removed: true }>>;
     refresh(id: string): Promise<Result<Project>>;
+    revealSourceFile(
+      projectId: string,
+      relativePath: string,
+    ): Promise<Result<{ readonly revealed: true }>>;
   };
   readonly scans: {
     start(projectId: string, config?: ScanConfig): Promise<Result<ScanResult>>;

@@ -357,6 +357,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     openProject: ReturnType<typeof vi.fn>;
     refreshProject: ReturnType<typeof vi.fn>;
     removeProject: ReturnType<typeof vi.fn>;
+    revealSourceFile: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(async () => {
@@ -398,6 +399,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
       openProject: vi.fn(async () => project),
       refreshProject: vi.fn(async () => project),
       removeProject: vi.fn(async () => undefined),
+      revealSourceFile: vi.fn(async () => undefined),
     };
 
     await TestBed.configureTestingModule({
@@ -534,7 +536,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
 
     const explorer = fixture.debugElement.query(By.directive(GraphVisualizationComponent))
       .componentInstance as GraphVisualizationComponent;
-    explorer.searchName.set('AppComponent');
+    explorer.searchText.set('AppComponent');
     explorer.toggleNodeType('service', false);
     graphService.query
       .mockResolvedValueOnce(graphNodeQueryResultSchema.parse({ ...graphNodes, total: 3 }))
@@ -548,14 +550,14 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
       1,
       project.id,
       expect.objectContaining({
-        name: 'AppComponent',
+        search: 'AppComponent',
         limit: 100,
         offset: 0,
         types: expect.not.arrayContaining(['service']),
       }),
     );
 
-    explorer.searchName.set('Unsubmitted search change');
+    explorer.searchText.set('Unsubmitted search change');
     await explorer.loadMoreSearchResults();
     fixture.detectChanges();
     expect(explorer.searchLoaded()).toBe(3);
@@ -564,10 +566,10 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     expect(graphService.query).toHaveBeenNthCalledWith(
       2,
       project.id,
-      expect.objectContaining({ name: 'AppComponent', offset: 2, limit: 100 }),
+      expect.objectContaining({ search: 'AppComponent', offset: 2, limit: 100 }),
     );
 
-    explorer.searchName.set('UserService');
+    explorer.searchText.set('UserService');
     graphService.query.mockResolvedValueOnce(graphNodes);
     explorer.toggleNodeType('component', false);
     await vi.waitFor(() => expect(graphService.query).toHaveBeenCalledTimes(3));
@@ -577,7 +579,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
       3,
       project.id,
       expect.objectContaining({
-        name: 'UserService',
+        search: 'UserService',
         offset: 0,
         limit: 100,
         types: expect.not.arrayContaining(['component']),
@@ -600,6 +602,96 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
         limit: 250,
       }),
     );
+  });
+
+  it('browses grounded node categories, searches project paths, and inspects source-backed graph context', async () => {
+    const fixture = TestBed.createComponent(ProjectDetailsPageComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await vi.waitFor(() => expect(fixture.componentInstance.loading()).toBe(false));
+    await fixture.componentInstance.startScan();
+    await fixture.componentInstance.startAnalysis();
+    await fixture.componentInstance.generateGraph();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const explorer = fixture.debugElement.query(By.directive(GraphVisualizationComponent))
+      .componentInstance as GraphVisualizationComponent;
+    const page = fixture.nativeElement as HTMLElement;
+    const fileCategory = page.querySelector(
+      '.category-card[aria-label="Explore File, 1 nodes"]',
+    ) as HTMLButtonElement | null;
+    expect(fileCategory).not.toBeNull();
+    fileCategory?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(explorer.mode()).toBe('category');
+    expect(page.textContent).toContain('File explorer');
+    expect(graphService.query).toHaveBeenCalledWith(
+      project.id,
+      expect.objectContaining({ types: ['file'], limit: 100, offset: 0 }),
+    );
+
+    explorer.toggleNodeType('file', false);
+    await vi.waitFor(() => expect(graphService.query).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(explorer.searchLoading()).toBe(false));
+    expect(explorer.mode()).toBe('search');
+    expect(graphService.query).toHaveBeenNthCalledWith(
+      2,
+      project.id,
+      expect.objectContaining({ types: expect.not.arrayContaining(['file']) }),
+    );
+    explorer.toggleNodeType('file', true);
+    await vi.waitFor(() => expect(graphService.query).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(explorer.searchLoading()).toBe(false));
+
+    const fileNode = graphNodes.nodes.find((node) => node.id === 'file:src/index.ts');
+    expect(fileNode).toBeDefined();
+    if (fileNode === undefined) {
+      throw new Error('The graph fixture must include its analyzed source file.');
+    }
+    explorer.selectSearchResult(fileNode);
+    fixture.detectChanges();
+    expect(explorer.parentNodeFor(fileNode)?.id).toBe(`project:${project.id}`);
+    expect(explorer.relationshipsForNode(fileNode)).toHaveLength(1);
+    await explorer.revealNodeSource(fileNode);
+    expect(projectService.revealSourceFile).toHaveBeenCalledWith(project.id, 'src/index.ts');
+
+    const layoutSelect = page.querySelector('.layout-control select') as HTMLSelectElement | null;
+    expect(layoutSelect).not.toBeNull();
+    if (layoutSelect !== null) {
+      layoutSelect.value = 'dependencies';
+      layoutSelect.dispatchEvent(new Event('change'));
+    }
+    const showAllLabels = page.querySelector(
+      '.display-toggle input[type="checkbox"]',
+    ) as HTMLInputElement | null;
+    expect(showAllLabels).not.toBeNull();
+    if (showAllLabels !== null) {
+      showAllLabels.checked = true;
+      showAllLabels.dispatchEvent(new Event('change'));
+    }
+    fixture.detectChanges();
+    expect(explorer.layoutMode()).toBe('dependencies');
+    expect(explorer.showAllLabels()).toBe(true);
+
+    explorer.searchText.set('index.ts');
+    explorer.searchPath.set('src');
+    await explorer.searchGraph();
+    fixture.detectChanges();
+    expect(graphService.query).toHaveBeenLastCalledWith(
+      project.id,
+      expect.objectContaining({
+        search: 'index.ts',
+        pathPrefix: 'src',
+        limit: 100,
+        offset: 0,
+      }),
+    );
+    expect(page.querySelector('.result-path')?.textContent).toContain('src/index.ts');
   });
 
   it('shows analysis progress, cancels an in-flight worker, and surfaces worker errors', async () => {

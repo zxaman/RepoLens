@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
   projectImportPreviewSchema,
   projectSchema,
@@ -7,7 +9,7 @@ import {
   type ProjectImportPreview,
   type ProjectImportResult,
 } from '@repolens/shared';
-import { canonicalPathKey } from './project-path-utils.js';
+import { canonicalPathKey, isSameOrDescendantPath } from './project-path-utils.js';
 import { inspectProjectFolder, type InspectedProjectFolder } from './project-path-validation.js';
 import type { ProjectRepository } from './project-repository.js';
 import { ServiceError } from './service-error.js';
@@ -17,6 +19,10 @@ const PENDING_IMPORT_TTL_MS = 5 * 60 * 1000;
 
 export interface DirectoryPicker {
   pickDirectory(): Promise<string | null>;
+}
+
+export interface SourceFileRevealer {
+  revealInFileManager(absoluteFilePath: string): void;
 }
 
 interface PendingImport {
@@ -32,6 +38,7 @@ export class ProjectManagementService {
     private readonly settings: AppSettingsService,
     private readonly picker: DirectoryPicker,
     private readonly now: () => Date = () => new Date(),
+    private readonly sourceFileRevealer?: SourceFileRevealer,
   ) {}
 
   async importFolder(): Promise<ProjectImportResult> {
@@ -174,6 +181,69 @@ export class ProjectManagementService {
     return this.refreshProject(project);
   }
 
+  async revealSourceFile(
+    projectId: string,
+    relativePath: string,
+  ): Promise<{ readonly revealed: true }> {
+    if (this.sourceFileRevealer === undefined) {
+      throw new ServiceError(
+        'NOT_IMPLEMENTED',
+        'Source-file navigation is available in the RepoLens desktop application.',
+      );
+    }
+    if (!isSafeProjectRelativePath(relativePath)) {
+      throw new ServiceError('INVALID_PROJECT_PATH', 'Choose a source file inside this project.');
+    }
+
+    const project = await this.getById(projectId);
+    if (project === null) {
+      throw new ServiceError('PROJECT_NOT_FOUND', 'That project is no longer registered.');
+    }
+    if (project.status === 'unavailable') {
+      throw new ServiceError(
+        'PROJECT_UNAVAILABLE',
+        'That project folder is currently unavailable.',
+      );
+    }
+
+    let canonicalRoot: string;
+    let canonicalFilePath: string;
+    try {
+      canonicalRoot = await realpath(project.rootPath);
+      const candidatePath = resolve(canonicalRoot, ...relativePath.split('/'));
+      if (!isSameOrDescendantPath(candidatePath, canonicalRoot)) {
+        throw new ServiceError('INVALID_PROJECT_PATH', 'Choose a source file inside this project.');
+      }
+      canonicalFilePath = await realpath(candidatePath);
+      if (!isSameOrDescendantPath(canonicalFilePath, canonicalRoot)) {
+        throw new ServiceError('INVALID_PROJECT_PATH', 'Choose a source file inside this project.');
+      }
+      const fileStats = await stat(canonicalFilePath);
+      if (!fileStats.isFile()) {
+        throw new ServiceError('INVALID_PROJECT_PATH', 'The selected project path is not a file.');
+      }
+    } catch (error) {
+      if (error instanceof ServiceError) {
+        throw error;
+      }
+      if (isNodeError(error)) {
+        if (error.code === 'EACCES' || error.code === 'EPERM') {
+          throw new ServiceError('PERMISSION_DENIED', 'RepoLens cannot access that source file.');
+        }
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+          throw new ServiceError(
+            'INVALID_PROJECT_PATH',
+            'The source file no longer exists inside this project.',
+          );
+        }
+      }
+      throw error;
+    }
+
+    this.sourceFileRevealer.revealInFileManager(canonicalFilePath);
+    return { revealed: true };
+  }
+
   private async refreshProject(project: Project): Promise<Project> {
     let inspected: InspectedProjectFolder;
     try {
@@ -228,4 +298,23 @@ export class ProjectManagementService {
       }
     }
   }
+}
+
+function isSafeProjectRelativePath(path: string): boolean {
+  return (
+    path.length > 0 &&
+    path.length <= 4096 &&
+    !path.startsWith('/') &&
+    !/^[A-Za-z]:/.test(path) &&
+    !path.includes('\\') &&
+    ![...path].some((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
+    }) &&
+    !path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
+  );
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error;
 }

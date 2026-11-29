@@ -230,6 +230,36 @@ describe('secure analysis and scan preload APIs', () => {
     ).rejects.toThrow();
   });
 
+  it('exposes a narrow source-file navigation method and validates its response', async () => {
+    const invocations: Array<{ channel: IpcChannel; payload?: object }> = [];
+    const api = createRepoLensAPI({
+      invoke: async (channel, payload) => {
+        invocations.push({ channel, ...(payload === undefined ? {} : { payload }) });
+        return { ok: true, data: { revealed: true } };
+      },
+    });
+
+    await expect(api.projects.revealSourceFile(projectId, 'src/app.component.ts')).resolves.toEqual(
+      {
+        ok: true,
+        data: { revealed: true },
+      },
+    );
+    expect(invocations).toEqual([
+      {
+        channel: IPC_CHANNELS.projectsRevealSourceFile,
+        payload: { projectId, relativePath: 'src/app.component.ts' },
+      },
+    ]);
+
+    const invalidApi = createRepoLensAPI({
+      invoke: async () => ({ ok: true, data: { revealed: false } }),
+    });
+    await expect(
+      invalidApi.projects.revealSourceFile(projectId, 'src/app.component.ts'),
+    ).rejects.toThrow();
+  });
+
   it('validates progress events, isolates listener errors, and releases the subscription', () => {
     let subscribedChannel: IpcEventChannel | null = null;
     let eventListener: ((payload: unknown) => void) | null = null;

@@ -799,6 +799,9 @@ export const graphExportSchema = z
 export const graphNodeQuerySchema = z
   .object({
     types: z.array(graphNodeTypeSchema).max(10).optional(),
+    /** Case-insensitive substring across a node's real name and analyzed project-relative path. */
+    search: z.string().trim().min(1).max(256).optional(),
+    /** Legacy name-only filter retained for core/IPC callers; the renderer uses `search`. */
     name: z.string().trim().min(1).max(256).optional(),
     pathPrefix: safeGraphPathSchema.optional(),
     exported: z.boolean().optional(),

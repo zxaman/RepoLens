@@ -112,6 +112,10 @@ export class ProjectService {
     return project;
   }
 
+  async revealSourceFile(projectId: string, relativePath: string): Promise<void> {
+    unwrap(await this.getBridge().projects.revealSourceFile(projectId, relativePath));
+  }
+
   private getBridge(): RepoLensAPI {
     if (typeof window === 'undefined' || window.repolens === undefined) {
       throw new RendererServiceError(

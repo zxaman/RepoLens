@@ -53,6 +53,7 @@ const platformSchema = z.string().min(1);
 const projectListSchema = z.array(projectSchema).readonly();
 const projectNullableSchema = projectSchema.nullable();
 const projectRemovalSchema = z.object({ removed: z.literal(true) }).strict();
+const sourceFileRevealedSchema = z.object({ revealed: z.literal(true) }).strict();
 const cancelledOperationSchema = z.object({ cancelled: z.literal(true) }).strict();
 const scanHistoryItemListSchema = z.array(scanHistoryItemSchema).readonly();
 const scanHistoryItemNullableSchema = scanHistoryItemSchema.nullable();
@@ -136,6 +137,11 @@ export function createRepoLensAPI(invoker: IpcInvoker, eventSource?: IpcEventSou
         invokeResult(invoker, IPC_CHANNELS.projectsRemove, projectRemovalSchema, { id }),
       refresh: (id: string) =>
         invokeResult(invoker, IPC_CHANNELS.projectsRefresh, projectSchema, { id }),
+      revealSourceFile: (projectId: string, relativePath: string) =>
+        invokeResult(invoker, IPC_CHANNELS.projectsRevealSourceFile, sourceFileRevealedSchema, {
+          projectId,
+          relativePath,
+        }),
     }),
     scans: Object.freeze({
       start: (projectId: string, config?: ScanConfig) =>

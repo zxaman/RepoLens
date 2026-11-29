@@ -21,6 +21,7 @@ export const IPC_CHANNELS = {
   projectsSetActive: 'projects:set-active',
   projectsRemove: 'projects:remove',
   projectsRefresh: 'projects:refresh',
+  projectsRevealSourceFile: 'projects:reveal-source-file',
   scansStart: 'scans:start',
   scansCancel: 'scans:cancel',
   scansGetHistory: 'scans:get-history',
@@ -73,6 +74,10 @@ export interface IpcPayloadByChannel {
   [IPC_CHANNELS.projectsSetActive]: { readonly id: string };
   [IPC_CHANNELS.projectsRemove]: { readonly id: string };
   [IPC_CHANNELS.projectsRefresh]: { readonly id: string };
+  [IPC_CHANNELS.projectsRevealSourceFile]: {
+    readonly projectId: string;
+    readonly relativePath: string;
+  };
   [IPC_CHANNELS.scansStart]: { readonly projectId: string; readonly config?: ScanConfig };
   [IPC_CHANNELS.scansCancel]: { readonly scanId: string };
   [IPC_CHANNELS.scansGetHistory]: { readonly projectId: string };

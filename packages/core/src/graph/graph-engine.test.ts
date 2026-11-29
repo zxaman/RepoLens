@@ -257,6 +257,36 @@ describe('Graphology in-memory graph engine', () => {
     });
   });
 
+  it('uses source-derived names for anonymous symbols and a human project-root fallback', async () => {
+    const base = makeAnalysis();
+    const analysis = analysisResultSchema.parse({
+      ...base,
+      symbols: [
+        ...base.symbols,
+        {
+          id: 'src/b.ts#function:anonymous:10',
+          name: '<anonymous>',
+          kind: 'function',
+          location: location('src/b.ts', 10),
+          parentId: 'src/b.ts#module',
+          exported: false,
+        },
+      ],
+    });
+    const graph = await buildProjectGraph(analysis);
+    const nodes = graph.toExport().nodes;
+
+    expect(nodes.find((node) => node.id === `project:${projectId}`)?.name).toBe('Project');
+    expect(nodes.find((node) => node.symbolId === 'src/b.ts#function:anonymous:10')).toMatchObject({
+      name: 'Anonymous Function · b.ts:10',
+      type: 'function',
+      filePath: 'src/b.ts',
+      symbolKind: 'function',
+      location: location('src/b.ts', 10),
+      exported: false,
+    });
+  });
+
   it('calculates file, relationship, degree, and SCC metrics from the graph', async () => {
     const metrics = (await buildProjectGraph(makeAnalysis())).getSummary().metrics;
 
@@ -396,6 +426,14 @@ describe('Graphology in-memory graph engine', () => {
     expect(
       graph.queryNodes({ types: ['file', 'function'], name: 'a', limit: 2, offset: 2 }).nodes,
     ).toHaveLength(1);
+
+    const pathMatches = graph.queryNodes({ types: ['class'], search: 'SRC/B.TS' });
+    expect(pathMatches.total).toBe(1);
+    expect(pathMatches.nodes[0]).toMatchObject({ name: 'BService', filePath: 'src/b.ts' });
+    expect(graph.queryNodes({ search: 'bservice' }).nodes).toContainEqual(
+      expect.objectContaining({ name: 'BService', type: 'class' }),
+    );
+    expect(graph.queryNodes({ search: 'not-a-real-symbol' }).total).toBe(0);
   });
 
   it('returns bounded directed neighborhoods with only real edges between returned nodes', async () => {
