@@ -204,10 +204,10 @@ const graphReport = graphGenerationReportSchema.parse({
   analysisId: analysisResult.analysisId,
   analysisStatus: 'partial',
   status: 'partial',
-  totalNodes: 2,
-  totalEdges: 1,
-  nodesByType: { project: 1, file: 1 },
-  edgesByType: { contains: 1 },
+  totalNodes: 3,
+  totalEdges: 2,
+  nodesByType: { project: 1, folder: 1, file: 1 },
+  edgesByType: { contains: 2 },
   resolvedDependencies: 1,
   unresolvedDependencies: 0,
   externalDependencies: 0,
@@ -221,15 +221,16 @@ const graphSummary = graphSummarySchema.parse({
   scanId: result.id,
   analysisStatus: 'partial',
   metrics: {
-    nodeCount: 2,
-    edgeCount: 1,
+    nodeCount: 3,
+    edgeCount: 2,
     nodesByType: [
       { type: 'project', count: 1 },
+      { type: 'folder', count: 1 },
       { type: 'file', count: 1 },
     ],
-    edgesByType: [{ type: 'contains', count: 1 }],
+    edgesByType: [{ type: 'contains', count: 2 }],
     fileCount: 1,
-    folderCount: 0,
+    folderCount: 1,
     symbolCount: 0,
     analysisFilesAnalyzed: 1,
     dependencyEdgeCount: 0,
@@ -254,6 +255,13 @@ const graphNodes = graphNodeQueryResultSchema.parse({
       relativePath: 'src/index.ts',
     },
     {
+      id: `folder:src`,
+      projectId: project.id,
+      type: 'folder',
+      name: 'src',
+      relativePath: 'src',
+    },
+    {
       id: `project:${project.id}`,
       projectId: project.id,
       type: 'project',
@@ -262,15 +270,30 @@ const graphNodes = graphNodeQueryResultSchema.parse({
   ],
   edges: [
     {
-      id: 'edge:contains:project:file',
+      id: 'edge:contains:project-folder',
       projectId: project.id,
       type: 'contains',
       sourceId: `project:${project.id}`,
+      targetId: 'folder:src',
+    },
+    {
+      id: 'edge:contains:folder-file',
+      projectId: project.id,
+      type: 'contains',
+      sourceId: 'folder:src',
       targetId: 'file:src/index.ts',
     },
   ],
   edgesTruncated: false,
-  total: 2,
+  total: 3,
+  offset: 0,
+  limit: 100,
+});
+const graphSearchPage = graphNodeQueryResultSchema.parse({
+  nodes: graphNodes.nodes.filter((node) => node.type !== 'project'),
+  edges: graphNodes.edges.filter((edge) => edge.sourceId === 'folder:src'),
+  edgesTruncated: false,
+  total: 3,
   offset: 0,
   limit: 100,
 });
@@ -543,10 +566,31 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
       edgesLimit: 10_000,
     });
     expect(graphService.neighborhood).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(explorer.layoutProgress()).toBe(false));
+    const cy = (explorer as unknown as { readonly cy: cytoscape.Core | null }).cy;
+    expect(cy).not.toBeNull();
+    if (cy !== null) {
+      const folder = cy.nodes().filter((node) => node.data('graphId') === 'folder:src');
+      const file = cy.nodes().filter((node) => node.data('graphId') === 'file:src/index.ts');
+      expect(folder.isParent()).toBe(true);
+      const folderBounds = folder.boundingBox({ includeLabels: true });
+      const fileBounds = file.boundingBox({ includeLabels: true });
+      expect(folderBounds.x1).toBeLessThanOrEqual(fileBounds.x1);
+      expect(folderBounds.x2).toBeGreaterThanOrEqual(fileBounds.x2);
+      expect(folderBounds.y1).toBeLessThanOrEqual(fileBounds.y1);
+      expect(folderBounds.y2).toBeGreaterThanOrEqual(fileBounds.y2);
+      const missingEndpoints: string[] = [];
+      cy.edges().forEach((edge) => {
+        if (edge.source().length === 0 || edge.target().length === 0) {
+          missingEndpoints.push(String(edge.data('graphId')));
+        }
+      });
+      expect(missingEndpoints).toEqual([]);
+    }
     expect(page.textContent).toContain('Dependency graph');
     expect(page.textContent).toContain('graph nodes');
     expect(page.textContent).toContain('Architecture Explorer');
-    expect(page.textContent).toContain('2 visible nodes and 1 visible relationships');
+    expect(page.textContent).toContain('3 visible nodes and 0 visible relationships');
     expect(page.textContent).toContain('complete paged graph snapshot');
     expect(page.textContent).toContain('Unsupported element count');
     expect(page.querySelector('.graph-canvas')).not.toBeNull();
@@ -561,7 +605,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     explorer.searchText.set('AppComponent');
     explorer.toggleNodeType('service', false);
     graphService.query
-      .mockResolvedValueOnce(graphNodeQueryResultSchema.parse({ ...graphNodes, total: 3 }))
+      .mockResolvedValueOnce(graphSearchPage)
       .mockResolvedValueOnce(graphSecondSearchPage);
     await explorer.searchGraph();
     fixture.detectChanges();
@@ -592,7 +636,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     );
 
     explorer.searchText.set('UserService');
-    graphService.query.mockResolvedValueOnce(graphNodes);
+    graphService.query.mockResolvedValueOnce(graphSearchPage);
     explorer.toggleNodeType('component', false);
     await vi.waitFor(() => expect(graphService.query).toHaveBeenCalledTimes(3));
     await vi.waitFor(() => expect(explorer.searchLoading()).toBe(false));
@@ -609,7 +653,9 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     );
 
     explorer.selectNodeById('file:src/index.ts');
-    explorer.setNeighborhoodDepth('1');
+    expect(explorer.isEdgeTypeVisible('contains')).toBe(false);
+    explorer.toggleEdgeType('contains', true);
+    explorer.setNeighborhoodDepth('2');
     explorer.setNeighborhoodDirection('incoming');
     await explorer.exploreSelectedNode();
     fixture.detectChanges();
@@ -665,7 +711,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     }
     explorer.selectSearchResult(fileNode);
     fixture.detectChanges();
-    expect(explorer.parentNodeFor(fileNode)?.id).toBe(`project:${project.id}`);
+    expect(explorer.parentNodeFor(fileNode)?.id).toBe('folder:src');
     expect(explorer.relationshipsForNode(fileNode)).toHaveLength(1);
     await explorer.revealNodeSource(fileNode);
     expect(projectService.revealSourceFile).toHaveBeenCalledWith(project.id, 'src/index.ts');
