@@ -12,6 +12,13 @@ import {
 } from '@angular/core';
 import type { AfterViewInit, OnDestroy } from '@angular/core';
 import cytoscape from 'cytoscape';
+import { forceLayoutOptions } from './graph-layout.options';
+import type {
+  GraphLayoutWorkerEdge,
+  GraphLayoutWorkerNode,
+  GraphLayoutWorkerRequest,
+  GraphLayoutWorkerResponse,
+} from './graph-layout.worker.types';
 import {
   GRAPH_MAX_NEIGHBORHOOD_DEPTH,
   GRAPH_MAX_NEIGHBORHOOD_NODES,
@@ -66,8 +73,16 @@ export const GRAPH_EDGE_TYPES: readonly GraphEdgeType[] = [
 ];
 
 export const GRAPH_LAYOUTS = GRAPH_LAYOUT_MODES;
+export type GraphLayoutWorkerFactory = () => Worker;
+export const GRAPH_LAYOUT_WORKER_FACTORY = new InjectionToken<GraphLayoutWorkerFactory>(
+  'GRAPH_LAYOUT_WORKER_FACTORY',
+  {
+    factory: () => () =>
+      new Worker(new URL('./graph-layout.worker', import.meta.url), { type: 'module' }),
+  },
+);
 
-const DEFAULT_VISIBLE_EDGE_TYPES = GRAPH_EDGE_TYPES.filter((type) => type !== 'contains');
+const DEFAULT_VISIBLE_EDGE_TYPES = [...GRAPH_EDGE_TYPES];
 const NON_CONTAINMENT_EDGE_TYPES = GRAPH_EDGE_TYPES.filter((type) => type !== 'contains');
 const SEARCH_PAGE_SIZE = 100;
 const MAX_SEARCH_SCENE_NODES = 600;
@@ -76,6 +91,7 @@ const MAX_VIEW_HISTORY = 10;
 const MAX_INSPECTOR_RELATIONSHIPS = 500;
 const ANALYSIS_COVERAGE_PREVIEW_LIMIT = 100;
 const LAYOUT_TIMEOUT_MS = 15_000;
+let forceLayoutExtensionsPromise: Promise<void> | null = null;
 const GRAPH_COMPOUND_PADDING = 42;
 const GRAPH_COMPOUND_MIN_WIDTH = 220;
 const GRAPH_COMPOUND_MIN_CONTENT_HEIGHT = 48;
@@ -281,9 +297,13 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   private readonly projectService = inject(ProjectService);
   private readonly settingsService = inject(SettingsService);
   private readonly cytoscapeFactory = inject(CYTOSCAPE_FACTORY);
+  private readonly layoutWorkerFactory = inject(GRAPH_LAYOUT_WORKER_FACTORY);
   private readonly zone = inject(NgZone);
   private cy: cytoscape.Core | null = null;
   private activeLayout: cytoscape.Layouts | null = null;
+  private activeLayoutWorker: Worker | null = null;
+  private stopActiveLayoutWorker: (() => void) | null = null;
+  private layoutWorkerSequence = 0;
   private nodeElementIdByGraphId = new Map<string, string>();
   private edgeElementIdByGraphId = new Map<string, string>();
   private groupedCountByNodeId = new Map<string, number>();
@@ -1254,9 +1274,9 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       return '';
     }
     const renderingNote =
-      nodeCount > 8_000
-        ? 'Architecture and dependency views use deterministic evidence-based positions at this size.'
-        : 'Dependency positions are deterministic; force layouts fall back above 2,500 nodes.';
+      nodeCount > 2_500
+        ? 'Complete Architecture uses deterministic spread positions above 2,500 nodes; every validated node and relationship remains rendered and searchable.'
+        : 'Complete Architecture uses background fCoSE through 2,500 nodes; larger projects keep every validated node and relationship and switch to deterministic positions.';
     return `Large graph: ${nodeCount.toLocaleString()} nodes and ${edgeCount.toLocaleString()} relationships are retained. Rendering and export can take longer in the desktop renderer. ${renderingNote} Use filters or focused scopes only for presentation; the complete graph remains available.`;
   }
 
@@ -2232,6 +2252,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (this.activeLayout === previousLayout) {
       this.activeLayout = null;
     }
+    this.stopActiveLayoutWorker?.();
     const revision = ++this.layoutRevision;
     this.layoutProgress.set(true);
     this.layoutTimer = window.setTimeout(() => {
@@ -2281,6 +2302,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     const activeLayout = this.activeLayout;
     this.activeLayout = null;
     activeLayout?.stop();
+    this.stopActiveLayoutWorker?.();
     this.layoutProgress.set(false);
     this.layoutFallbackWarning.set(
       'Layout cancelled. The complete validated graph and its relationships remain unchanged.',
@@ -2303,6 +2325,11 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (plan.strategy === 'preset') {
       this.applyPositions(cy, plan.positions);
       cy.layout({ name: 'preset', fit: false, animate: false }).run();
+      return;
+    }
+
+    if (plan.strategy === 'fcose' || plan.strategy === 'cose') {
+      await this.runForceLayoutInWorker(cy, visible, plan.strategy, revision);
       return;
     }
 
@@ -2348,10 +2375,175 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
         levelWidth: (nodes) => Math.max(1, Math.sqrt(nodes.length)),
         animate: false,
       });
+    }
+  }
+
+  private async runForceLayoutInWorker(
+    cy: cytoscape.Core,
+    elements: cytoscape.CollectionReturnValue,
+    layout: 'cose' | 'fcose',
+    revision: number,
+  ): Promise<void> {
+    const visibleNodes = elements.nodes();
+    const nodes: GraphLayoutWorkerNode[] = visibleNodes.map((node) => {
+      const rawSize = node.data('size');
+      const size = typeof rawSize === 'number' && Number.isFinite(rawSize) ? rawSize : 28;
+      const rawLabel = node.data('label');
+      const label = typeof rawLabel === 'string' ? rawLabel : String(node.data('shortLabel') ?? '');
+      const estimatedLabelWidth = Math.min(260, Math.max(size, label.length * 7 + 20));
+      const estimatedLabelLines = Math.min(3, Math.max(1, Math.ceil((label.length * 7) / 220)));
+      return {
+        id: node.id(),
+        type: node.data('type') as GraphNodeType,
+        width: estimatedLabelWidth,
+        height: size + estimatedLabelLines * 16,
+      };
+    });
+    if (nodes.length === 0) {
+      return;
+    }
+    const visibleNodeIds = new Set(nodes.map((node) => node.id));
+    const edges: GraphLayoutWorkerEdge[] = [];
+    elements.edges().forEach((edge) => {
+      const source = edge.source().id();
+      const target = edge.target().id();
+      if (visibleNodeIds.has(source) && visibleNodeIds.has(target)) {
+        edges.push({
+          id: edge.id(),
+          source,
+          target,
+          type: edge.data('type') as GraphEdgeType,
+        });
+      }
+    });
+    const request: GraphLayoutWorkerRequest = {
+      requestId: ++this.layoutWorkerSequence,
+      layout,
+      nodes,
+      edges,
+    };
+
+    let worker: Worker;
+    try {
+      worker = this.layoutWorkerFactory();
+    } catch {
+      this.layoutFallbackWarning.set(
+        'The background layout worker could not start. The force layout is running in the renderer and may take longer.',
+      );
+      await loadForceLayoutExtensions();
+      await this.runCytoscapeLayout(cy, elements, forceLayoutOptions(layout, nodes.length));
       return;
     }
 
-    await this.runCytoscapeLayout(cy, visible, this.forceOptions());
+    const positions = await new Promise<ReadonlyMap<string, GraphPoint> | null>(
+      (resolve, reject) => {
+        let finished = false;
+        let timeout: number | null = null;
+        let cancel = (): void => undefined;
+        let onMessage: (event: MessageEvent<GraphLayoutWorkerResponse>) => void = () => undefined;
+        let onError: (event: ErrorEvent) => void = () => undefined;
+        let onMessageError = (): void => undefined;
+        const cleanup = (): void => {
+          if (timeout !== null) {
+            window.clearTimeout(timeout);
+          }
+          worker.removeEventListener('message', onMessage);
+          worker.removeEventListener('error', onError);
+          worker.removeEventListener('messageerror', onMessageError);
+          worker.terminate();
+          if (this.activeLayoutWorker === worker) {
+            this.activeLayoutWorker = null;
+          }
+          if (this.stopActiveLayoutWorker === cancel) {
+            this.stopActiveLayoutWorker = null;
+          }
+        };
+        const finish = (result: ReadonlyMap<string, GraphPoint> | null): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          cleanup();
+          resolve(result);
+        };
+        const fail = (error: Error): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          cleanup();
+          reject(error);
+        };
+        cancel = (): void => finish(null);
+        onMessage = (event): void => {
+          const response = event.data;
+          if (response.requestId !== request.requestId) {
+            return;
+          }
+          if ('error' in response) {
+            fail(new Error(response.error));
+            return;
+          }
+          const layoutPositions = new Map<string, GraphPoint>();
+          for (const position of response.positions) {
+            if (
+              !visibleNodeIds.has(position.id) ||
+              layoutPositions.has(position.id) ||
+              !Number.isFinite(position.x) ||
+              !Number.isFinite(position.y)
+            ) {
+              fail(new Error('The background layout returned invalid node positions.'));
+              return;
+            }
+            layoutPositions.set(position.id, { x: position.x, y: position.y });
+          }
+          if (layoutPositions.size !== nodes.length) {
+            fail(new Error('The background layout did not return every visible node position.'));
+            return;
+          }
+          finish(layoutPositions);
+        };
+        onError = (event): void => {
+          event.preventDefault();
+          fail(new Error('The background graph layout worker failed.'));
+        };
+        onMessageError = (): void =>
+          fail(new Error('The background graph layout response could not be read.'));
+        this.activeLayoutWorker = worker;
+        this.stopActiveLayoutWorker = cancel;
+        worker.addEventListener('message', onMessage);
+        worker.addEventListener('error', onError);
+        worker.addEventListener('messageerror', onMessageError);
+        timeout = window.setTimeout(() => {
+          this.layoutFallbackWarning.set(
+            `The ${this.layoutMode()} layout exceeded ${Math.round(LAYOUT_TIMEOUT_MS / 1_000)} seconds and was stopped. The complete graph remains intact.`,
+          );
+          cancel();
+        }, LAYOUT_TIMEOUT_MS);
+        try {
+          worker.postMessage(request);
+        } catch {
+          fail(new Error('The background layout could not receive the visible graph.'));
+        }
+      },
+    );
+
+    if (
+      positions === null ||
+      revision !== this.layoutRevision ||
+      this.cy !== cy ||
+      cy.destroyed()
+    ) {
+      return;
+    }
+    cy.batch(() => {
+      for (const node of visibleNodes) {
+        const position = positions.get(node.id());
+        if (position !== undefined) {
+          node.position(position);
+        }
+      }
+    });
   }
 
   private logLayoutDiagnostics(cy: cytoscape.Core): void {
@@ -2426,22 +2618,6 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       actualViewportUtilization,
       notes: estimated.notes,
     });
-  }
-
-  private forceOptions(): cytoscape.LayoutOptions {
-    return {
-      name: 'cose',
-      fit: false,
-      animate: true,
-      animationDuration: 650,
-      randomize: false,
-      numIter: 120,
-      nodeRepulsion: 6_500,
-      idealEdgeLength: 100,
-      componentSpacing: 120,
-      gravity: 0.22,
-      padding: 50,
-    };
   }
 
   private async runCytoscapeLayout(
@@ -2544,6 +2720,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     const activeLayout = this.activeLayout;
     this.activeLayout = null;
     activeLayout?.stop();
+    this.stopActiveLayoutWorker?.();
     this.cy?.destroy();
     this.cy = null;
     this.nodeElementIdByGraphId.clear();
@@ -2841,8 +3018,13 @@ export function buildSelectedGraphScope(
   };
 }
 
+function loadForceLayoutExtensions(): Promise<void> {
+  forceLayoutExtensionsPromise ??= import('./cytoscape-layout.extensions').then(() => undefined);
+  return forceLayoutExtensionsPromise;
+}
+
 function usesCompoundHierarchy(mode: GraphLayoutMode): boolean {
-  return mode === 'architecture' || mode === 'hierarchical';
+  return mode === 'hierarchical';
 }
 
 /** Maps only real, schema-validated graph records into Cytoscape's internal elements. */
@@ -3042,7 +3224,12 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
     },
     {
       selector: 'edge[type = "contains"]',
-      style: { 'line-style': 'dashed', opacity: 0.58, width: 1.1 },
+      style: {
+        'line-style': 'dashed',
+        opacity: 0.32,
+        width: 1.05,
+        'arrow-scale': 0.65,
+      },
     },
     {
       selector: 'edge[type = "imports"]',

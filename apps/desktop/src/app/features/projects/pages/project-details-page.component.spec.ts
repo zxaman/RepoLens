@@ -29,8 +29,13 @@ import { AnalysisService } from '../services/analysis.service';
 import { ConfirmRemoveDialogComponent } from '../components/confirm-remove-dialog.component';
 import {
   CYTOSCAPE_FACTORY,
+  GRAPH_LAYOUT_WORKER_FACTORY,
   GraphVisualizationComponent,
 } from '../components/graph-visualization.component';
+import type {
+  GraphLayoutWorkerRequest,
+  GraphLayoutWorkerResponse,
+} from '../components/graph-layout.worker.types';
 import { GraphService } from '../services/graph.service';
 import { ProjectService } from '../services/project.service';
 import { ScanService } from '../services/scan.service';
@@ -355,6 +360,44 @@ const graphCycles = graphCycleReportSchema.parse({
   exploredTransitions: 0,
 });
 
+class TestGraphLayoutWorker extends EventTarget {
+  static instances: TestGraphLayoutWorker[] = [];
+  static autoRespond = true;
+  terminated = false;
+
+  constructor() {
+    super();
+    TestGraphLayoutWorker.instances.push(this);
+  }
+
+  postMessage(request: GraphLayoutWorkerRequest): void {
+    if (!TestGraphLayoutWorker.autoRespond) {
+      return;
+    }
+    window.setTimeout(() => {
+      if (this.terminated) {
+        return;
+      }
+      const columns = Math.max(1, Math.ceil(Math.sqrt(request.nodes.length)));
+      const response: GraphLayoutWorkerResponse = {
+        requestId: request.requestId,
+        positions: request.nodes.map((node, index) => ({
+          id: node.id,
+          x: (index % columns) * 160,
+          y: Math.floor(index / columns) * 120,
+        })),
+      };
+      this.dispatchEvent(
+        new MessageEvent<GraphLayoutWorkerResponse>('message', { data: response }),
+      );
+    }, 0);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
 describe('ProjectDetailsPageComponent scan and analysis UI', () => {
   let params: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
   let scanProgressListener: ((progress: ScanProgress) => void) | null;
@@ -395,6 +438,8 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     scanProgressListener = null;
     analysisProgressListener = null;
     graphProgressListener = null;
+    TestGraphLayoutWorker.instances = [];
+    TestGraphLayoutWorker.autoRespond = true;
     scanService = {
       start: vi.fn(async () => result),
       cancel: vi.fn(async () => undefined),
@@ -442,6 +487,10 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
         { provide: AnalysisService, useValue: analysisService },
         { provide: GraphService, useValue: graphService },
         {
+          provide: GRAPH_LAYOUT_WORKER_FACTORY,
+          useValue: () => new TestGraphLayoutWorker() as unknown as Worker,
+        },
+        {
           provide: CYTOSCAPE_FACTORY,
           useValue: (options: cytoscape.CytoscapeOptions) => {
             const headlessOptions = { ...options };
@@ -470,6 +519,7 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
   });
 
   afterEach(() => {
+    TestGraphLayoutWorker.autoRespond = true;
     TestBed.resetTestingModule();
   });
 
@@ -570,31 +620,50 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     const cy = (explorer as unknown as { readonly cy: cytoscape.Core | null }).cy;
     expect(cy).not.toBeNull();
     if (cy !== null) {
-      const folder = cy.nodes().filter((node) => node.data('graphId') === 'folder:src');
-      const file = cy.nodes().filter((node) => node.data('graphId') === 'file:src/index.ts');
-      expect(folder.isParent()).toBe(true);
-      const folderBounds = folder.boundingBox({ includeLabels: true });
-      const fileBounds = file.boundingBox({ includeLabels: true });
-      expect(folderBounds.x1).toBeLessThanOrEqual(fileBounds.x1);
-      expect(folderBounds.x2).toBeGreaterThanOrEqual(fileBounds.x2);
-      expect(folderBounds.y1).toBeLessThanOrEqual(fileBounds.y1);
-      expect(folderBounds.y2).toBeGreaterThanOrEqual(fileBounds.y2);
+      expect(cy.nodes().length).toBe(explorer.masterNodes().length);
+      expect(cy.edges().length).toBe(explorer.masterEdges().length);
+      expect(cy.nodes().filter((node) => node.isParent()).length).toBe(0);
       const missingEndpoints: string[] = [];
+      const nonFinitePositions: string[] = [];
+      cy.nodes().forEach((node) => {
+        if (!Number.isFinite(node.position('x')) || !Number.isFinite(node.position('y'))) {
+          nonFinitePositions.push(String(node.data('graphId')));
+        }
+      });
       cy.edges().forEach((edge) => {
         if (edge.source().length === 0 || edge.target().length === 0) {
           missingEndpoints.push(String(edge.data('graphId')));
         }
       });
       expect(missingEndpoints).toEqual([]);
+      expect(nonFinitePositions).toEqual([]);
     }
     expect(page.textContent).toContain('Dependency graph');
     expect(page.textContent).toContain('graph nodes');
     expect(page.textContent).toContain('Architecture Explorer');
-    expect(page.textContent).toContain('3 visible nodes and 0 visible relationships');
+    expect(page.textContent).toContain('3 visible nodes and 2 visible relationships');
     expect(page.textContent).toContain('complete paged graph snapshot');
     expect(page.textContent).toContain('Unsupported element count');
     expect(page.querySelector('.graph-canvas')).not.toBeNull();
     expect(page.textContent).toContain('Cycle paths (0 found)');
+
+    const masterNodesBeforeCancel = explorer.masterNodes();
+    const previousWorkerCount = TestGraphLayoutWorker.instances.length;
+    TestGraphLayoutWorker.autoRespond = false;
+    explorer.resetLayout();
+    await vi.waitFor(() =>
+      expect(TestGraphLayoutWorker.instances.length).toBeGreaterThan(previousWorkerCount),
+    );
+    const cancellationWorker = TestGraphLayoutWorker.instances.at(-1);
+    if (cancellationWorker === undefined) {
+      throw new Error('The force-layout worker should be active before cancellation.');
+    }
+    expect(explorer.layoutProgress()).toBe(true);
+    explorer.cancelLayout();
+    expect(cancellationWorker.terminated).toBe(true);
+    expect(explorer.layoutProgress()).toBe(false);
+    expect(explorer.masterNodes()).toBe(masterNodesBeforeCancel);
+    TestGraphLayoutWorker.autoRespond = true;
 
     const completeNodeIds = explorer.masterNodes().map((node) => node.id);
     explorer.showApplicationFlow();
@@ -653,8 +722,11 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     );
 
     explorer.selectNodeById('file:src/index.ts');
+    expect(explorer.isEdgeTypeVisible('contains')).toBe(true);
+    explorer.toggleEdgeType('contains', false);
     expect(explorer.isEdgeTypeVisible('contains')).toBe(false);
     explorer.toggleEdgeType('contains', true);
+    expect(explorer.isEdgeTypeVisible('contains')).toBe(true);
     explorer.setNeighborhoodDepth('2');
     explorer.setNeighborhoodDirection('incoming');
     await explorer.exploreSelectedNode();

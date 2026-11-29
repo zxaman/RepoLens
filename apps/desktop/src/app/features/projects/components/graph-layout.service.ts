@@ -36,7 +36,7 @@ export interface GraphLayoutPlan extends GraphGrouping {
   readonly positions: ReadonlyMap<string, GraphPoint>;
   readonly boundsByNodeId: ReadonlyMap<string, GraphBounds>;
   readonly compoundAware: boolean;
-  readonly strategy: 'preset' | 'breadthfirst' | 'concentric' | 'cose' | 'grid';
+  readonly strategy: 'preset' | 'breadthfirst' | 'concentric' | 'cose' | 'fcose' | 'grid';
   readonly fallbackReason: string | null;
 }
 
@@ -59,6 +59,7 @@ export interface GraphLayoutDiagnostics {
 }
 
 const FORCE_LAYOUT_NODE_LIMIT = 2_500;
+const ARCHITECTURE_LAYOUT_NODE_LIMIT = 2_500;
 const PRESET_LAYOUT_NODE_LIMIT = 8_000;
 const MAX_LABEL_WIDTH = 220;
 const COMPOUND_PADDING = 42;
@@ -195,8 +196,9 @@ export function validateGraphHierarchy(
 }
 
 /**
- * Creates stable layouts without changing the source graph. Architecture uses a bottom-up,
- * compound-aware tree packer; Detailed Dependency uses analyzer-emitted import SCCs and layers.
+ * Validates the actual path/symbol tree, then prepares renderer positions without changing graph
+ * data. Complete Architecture uses a flat network seed for fCoSE; only the optional Hierarchical
+ * view uses compounds. Detailed Dependency uses analyzer-emitted import SCCs and layers.
  */
 export function prepareGraphLayout(
   nodes: readonly GraphNode[],
@@ -216,24 +218,19 @@ export function prepareGraphLayout(
 
   const strategy = layoutStrategy(mode, nodes.length);
   const fallbackReason =
-    nodes.length > PRESET_LAYOUT_NODE_LIMIT
-      ? `The graph has ${nodes.length.toLocaleString()} nodes. A deterministic layout is used above ${PRESET_LAYOUT_NODE_LIMIT.toLocaleString()} nodes to keep the renderer responsive.`
-      : mode === 'force' && nodes.length > FORCE_LAYOUT_NODE_LIMIT
-        ? `The graph has ${nodes.length.toLocaleString()} nodes. A deterministic grouped layout is used above ${FORCE_LAYOUT_NODE_LIMIT.toLocaleString()} nodes to keep the renderer responsive.`
-        : null;
+    mode === 'force' && nodes.length > FORCE_LAYOUT_NODE_LIMIT
+      ? `The graph has ${nodes.length.toLocaleString()} nodes. The optional Force-Directed layout uses deterministic positions above ${FORCE_LAYOUT_NODE_LIMIT.toLocaleString()} nodes; all graph data remains available.`
+      : mode === 'architecture' && nodes.length > ARCHITECTURE_LAYOUT_NODE_LIMIT
+        ? `The graph has ${nodes.length.toLocaleString()} nodes. Complete Architecture uses deterministic spread positions above ${ARCHITECTURE_LAYOUT_NODE_LIMIT.toLocaleString()} nodes to keep the renderer responsive; all nodes and relationships remain available.`
+        : nodes.length > PRESET_LAYOUT_NODE_LIMIT
+          ? `The graph has ${nodes.length.toLocaleString()} nodes. The selected layout uses deterministic spread positions above ${PRESET_LAYOUT_NODE_LIMIT.toLocaleString()} nodes; all nodes and relationships remain available.`
+          : null;
 
   let positioned: PositionedLayout;
   if (mode === 'dependencies') {
     positioned = dependencyPositions(nodes, edges);
-  } else if (
-    mode === 'grid' ||
-    mode === 'force' ||
-    mode === 'radial' ||
-    mode === 'application-flow'
-  ) {
-    positioned = flatGridPositions(nodes);
-  } else {
-    positioned = compoundArchitecturePositions(
+  } else if (mode === 'hierarchical') {
+    positioned = hierarchicalPositions(
       nodes,
       parentByNodeId,
       childrenByParentId,
@@ -242,6 +239,8 @@ export function prepareGraphLayout(
       depthByNodeId,
       project?.id,
     );
+  } else {
+    positioned = flatGridPositions(nodes);
   }
 
   if (positioned.positions.size !== nodes.length) {
@@ -260,7 +259,7 @@ export function prepareGraphLayout(
     rootByNodeId,
     positions: positioned.positions,
     boundsByNodeId: positioned.boundsByNodeId,
-    compoundAware: mode === 'architecture' || mode === 'hierarchical',
+    compoundAware: mode === 'hierarchical',
     strategy,
     fallbackReason,
   };
@@ -272,12 +271,14 @@ export function layoutStrategy(
 ): GraphLayoutPlan['strategy'] {
   if (
     nodeCount > PRESET_LAYOUT_NODE_LIMIT ||
+    (mode === 'architecture' && nodeCount > ARCHITECTURE_LAYOUT_NODE_LIMIT) ||
     (mode === 'force' && nodeCount > FORCE_LAYOUT_NODE_LIMIT)
   ) {
     return 'preset';
   }
   switch (mode) {
     case 'architecture':
+      return 'fcose';
     case 'hierarchical':
     case 'dependencies':
     case 'grid':
@@ -606,7 +607,7 @@ function deriveRootsAndDepths(
   return { rootByNodeId, depthByNodeId };
 }
 
-function compoundArchitecturePositions(
+function hierarchicalPositions(
   nodes: readonly GraphNode[],
   parentByNodeId: ReadonlyMap<string, string>,
   childrenByParentId: ReadonlyMap<string, readonly string[]>,

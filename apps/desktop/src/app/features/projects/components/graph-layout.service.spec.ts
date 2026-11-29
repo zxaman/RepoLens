@@ -189,18 +189,21 @@ function nestedGraph(): { readonly nodes: GraphNode[]; readonly edges: GraphEdge
   return { nodes, edges };
 }
 
-describe('architecture grouping and layout preparation', () => {
-  it('uses only validated containment edges and analyzer-emitted source paths for compounds', () => {
+describe('architecture network grouping and layout preparation', () => {
+  it('uses validated containment paths for clusters without making Complete Architecture compound', () => {
     const plan = prepareGraphLayout(graphNodes, graphEdges, 'architecture');
 
-    expect(plan.strategy).toBe('preset');
+    expect(plan.strategy).toBe('fcose');
     expect([...plan.positions.keys()].sort()).toEqual(graphNodes.map((node) => node.id).sort());
     expect(plan.parentByNodeId.get('folder:src')).toBe(`project:${projectId}`);
     expect(plan.parentByNodeId.get('file:src/app.ts')).toBe('folder:src');
     expect(plan.parentByNodeId.get('symbol:src/app.ts#service:AppService')).toBe('file:src/app.ts');
     expect(plan.rootByNodeId.get('symbol:src/app.ts#service:AppService')).toBe('folder:src');
     expect(plan.groupedCountByNodeId.get('folder:src')).toBe(3);
-    expect(plan.compoundAware).toBe(true);
+    expect(plan.compoundAware).toBe(false);
+    expect(new Set([...plan.positions.values()].map(({ x, y }) => `${x},${y}`)).size).toBe(
+      graphNodes.length,
+    );
     expect(graphEdges).toHaveLength(3);
 
     const withoutSymbolContainment = prepareGraphLayout(
@@ -218,7 +221,7 @@ describe('architecture grouping and layout preparation', () => {
 
   it('validates nested folder, file, and symbol parents and keeps compound bounds disjoint', () => {
     const graph = nestedGraph();
-    const plan = prepareGraphLayout(graph.nodes, graph.edges, 'architecture', {
+    const plan = prepareGraphLayout(graph.nodes, graph.edges, 'hierarchical', {
       requireCompleteHierarchy: true,
     });
     const diagnostics = diagnoseGraphLayout(graph.nodes, graph.edges, plan, {
@@ -234,6 +237,7 @@ describe('architecture grouping and layout preparation', () => {
     expect(plan.parentByNodeId.get('symbol:src/features/components/app.ts#function:render')).toBe(
       'symbol:src/features/components/app.ts#component:App',
     );
+    expect(plan.compoundAware).toBe(true);
     expect(diagnostics.invalidHierarchy).toBeNull();
     expect(diagnostics.invalidEdgeEndpoints).toEqual([]);
     expect(diagnostics.missingPositions).toEqual([]);
@@ -303,14 +307,18 @@ describe('architecture grouping and layout preparation', () => {
     ).toThrow(/scanned path hierarchy/);
   });
 
-  it('selects compound-aware hierarchy for architecture and deterministic dependency layers for imports', () => {
-    expect(layoutStrategy('architecture', 10)).toBe('preset');
+  it('selects worker-backed fCoSE for Complete Architecture and deterministic dependency layers', () => {
+    expect(layoutStrategy('architecture', 10)).toBe('fcose');
     expect(layoutStrategy('hierarchical', 10)).toBe('preset');
     expect(layoutStrategy('application-flow', 10)).toBe('breadthfirst');
     expect(layoutStrategy('radial', 10)).toBe('concentric');
     expect(layoutStrategy('force', 10)).toBe('cose');
     expect(layoutStrategy('dependencies', 10)).toBe('preset');
     expect(layoutStrategy('dependencies', 3_000)).toBe('preset');
+    expect(layoutStrategy('architecture', 2_500)).toBe('fcose');
+    expect(layoutStrategy('architecture', 2_501)).toBe('preset');
+    expect(layoutStrategy('architecture', 8_001)).toBe('preset');
+    expect(layoutStrategy('force', 2_501)).toBe('preset');
     expect(layoutStrategy('force', 8_001)).toBe('preset');
     expect(layoutStrategy('application-flow', 8_001)).toBe('preset');
 
@@ -396,9 +404,9 @@ describe('architecture grouping and layout preparation', () => {
       name: `${index}.ts`,
       relativePath: `src/${index}.ts`,
     }));
-    const largePlan = prepareGraphLayout(largeNodes, [], 'application-flow');
+    const largePlan = prepareGraphLayout(largeNodes, [], 'architecture');
     expect(largePlan.strategy).toBe('preset');
-    expect(largePlan.fallbackReason).toContain('8,000 nodes');
+    expect(largePlan.fallbackReason).toContain('2,500 nodes');
     expect(largePlan.positions.size).toBe(largeNodes.length);
     expect([...largePlan.positions.keys()].sort()).toEqual(
       largeNodes.map((node) => node.id).sort(),
