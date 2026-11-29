@@ -38,6 +38,30 @@
         </label>
       </section>
 
+      <section class="settings-card" aria-labelledby="graph-layout-heading">
+        <div class="setting-copy">
+          <h2 id="graph-layout-heading">Architecture graph layout</h2>
+          <p>This application-wide preference is used as the initial layout across projects.</p>
+        </div>
+        <label class="setting-control" for="graph-layout-select">
+          <span class="visually-hidden">Default graph layout</span>
+          <select
+            id="graph-layout-select"
+            name="defaultGraphLayout"
+            [ngModel]="settings().defaultGraphLayout"
+            (ngModelChange)="updateDefaultGraphLayout($event)"
+          >
+            <option value="architecture">Complete Architecture</option>
+            <option value="hierarchical">Hierarchical</option>
+            <option value="dependencies">Dependency</option>
+            <option value="application-flow">Application Flow</option>
+            <option value="radial">Circular / Radial</option>
+            <option value="force">Force-Directed</option>
+            <option value="grid">Grid</option>
+          </select>
+        </label>
+      </section>
+
       <section class="settings-card" aria-labelledby="default-project-heading">
         <div class="setting-copy">
           <h2 id="default-project-heading">Default project</h2>

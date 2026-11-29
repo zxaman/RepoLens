@@ -11,6 +11,8 @@ import type {
   GraphNodeQueryResult,
   GraphPathQuery,
   GraphPathResult,
+  GraphSnapshotPage,
+  GraphSnapshotQuery,
   GraphSummary,
   GraphTraversalResult,
 } from '../schemas/graph.schema.js';
@@ -69,6 +71,10 @@ export interface RepoLensAPI {
     ): Promise<Result<GraphGenerationReport>>;
     summary(projectId: string): Promise<Result<GraphSummary | null>>;
     query(projectId: string, query: GraphNodeQuery): Promise<Result<GraphNodeQueryResult | null>>;
+    snapshotPage(
+      projectId: string,
+      query: GraphSnapshotQuery,
+    ): Promise<Result<GraphSnapshotPage | null>>;
     neighborhood(
       projectId: string,
       query: GraphNeighborhoodQuery,

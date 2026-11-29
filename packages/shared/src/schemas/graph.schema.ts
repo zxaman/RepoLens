@@ -20,6 +20,8 @@ export const GRAPH_MAX_DEPENDENCIES = 50_000;
 export const GRAPH_MAX_JSON_CHARS = 25_000_000;
 export const GRAPH_MAX_QUERY_EDGES = 2_000;
 export const GRAPH_MAX_NEIGHBORHOOD_NODES = 250;
+export const GRAPH_SNAPSHOT_NODE_PAGE_SIZE = 5_000;
+export const GRAPH_SNAPSHOT_EDGE_PAGE_SIZE = 10_000;
 export const GRAPH_MAX_NEIGHBORHOOD_DEPTH = 3;
 
 const safeGraphPathSchema = z
@@ -860,6 +862,72 @@ export const graphNodeQueryResultSchema = z
     }
   });
 
+export const graphSnapshotQuerySchema = z
+  .object({
+    nodesOffset: z.number().int().min(0).max(GRAPH_MAX_NODES).default(0),
+    edgesOffset: z.number().int().min(0).max(GRAPH_MAX_EDGES).default(0),
+    nodesLimit: z.number().int().min(1).max(GRAPH_SNAPSHOT_NODE_PAGE_SIZE).default(2_000),
+    edgesLimit: z.number().int().min(1).max(GRAPH_SNAPSHOT_EDGE_PAGE_SIZE).default(5_000),
+  })
+  .strict();
+
+export const graphSnapshotPageSchema = z
+  .object({
+    projectId: z.uuid(),
+    analysisId: z.uuid(),
+    scanId: z.uuid(),
+    analysisStatus: analysisStatusSchema,
+    metrics: graphMetricsSchema,
+    nodesOffset: z.number().int().nonnegative(),
+    edgesOffset: z.number().int().nonnegative(),
+    nodesLimit: z.number().int().positive().max(GRAPH_SNAPSHOT_NODE_PAGE_SIZE),
+    edgesLimit: z.number().int().positive().max(GRAPH_SNAPSHOT_EDGE_PAGE_SIZE),
+    nodes: z.array(graphNodeSchema).max(GRAPH_SNAPSHOT_NODE_PAGE_SIZE).readonly(),
+    edges: z.array(graphEdgeSchema).max(GRAPH_SNAPSHOT_EDGE_PAGE_SIZE).readonly(),
+  })
+  .strict()
+  .superRefine((page, context) => {
+    if (
+      page.nodes.length > page.nodesLimit ||
+      page.edges.length > page.edgesLimit ||
+      page.nodesOffset + page.nodes.length > page.metrics.nodeCount ||
+      page.edgesOffset + page.edges.length > page.metrics.edgeCount ||
+      (page.nodesOffset + page.nodes.length < page.metrics.nodeCount &&
+        page.nodes.length !== page.nodesLimit) ||
+      (page.edgesOffset + page.edges.length < page.metrics.edgeCount &&
+        page.edges.length !== page.edgesLimit)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['nodes'],
+        message: 'Snapshot page offsets and lengths must cover the declared graph totals.',
+      });
+    }
+
+    const nodeIds = new Set<string>();
+    for (const [index, node] of page.nodes.entries()) {
+      if (node.projectId !== page.projectId || nodeIds.has(node.id)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['nodes', index],
+          message: 'Snapshot node IDs must be unique and belong to the snapshot project.',
+        });
+      }
+      nodeIds.add(node.id);
+    }
+    const edgeIds = new Set<string>();
+    for (const [index, edge] of page.edges.entries()) {
+      if (edge.projectId !== page.projectId || edgeIds.has(edge.id)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['edges', index],
+          message: 'Snapshot edge IDs must be unique and belong to the snapshot project.',
+        });
+      }
+      edgeIds.add(edge.id);
+    }
+  });
+
 export const graphNeighborhoodQuerySchema = z
   .object({
     nodeId: graphIdSchema,
@@ -1068,6 +1136,8 @@ export type GraphGenerationReport = z.infer<typeof graphGenerationReportSchema>;
 export type GraphExport = z.infer<typeof graphExportSchema>;
 export type GraphNodeQuery = z.input<typeof graphNodeQuerySchema>;
 export type GraphNodeQueryResult = z.infer<typeof graphNodeQueryResultSchema>;
+export type GraphSnapshotQuery = z.input<typeof graphSnapshotQuerySchema>;
+export type GraphSnapshotPage = z.infer<typeof graphSnapshotPageSchema>;
 export type GraphNeighborhoodQuery = z.input<typeof graphNeighborhoodQuerySchema>;
 export type GraphNeighborhoodResult = z.infer<typeof graphNeighborhoodResultSchema>;
 export type GraphDependencyQuery = z.input<typeof graphDependencyQuerySchema>;

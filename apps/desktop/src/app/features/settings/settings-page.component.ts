@@ -33,6 +33,11 @@ export class SettingsPageComponent implements OnInit {
     this.savedMessage.set('');
   }
 
+  updateDefaultGraphLayout(defaultGraphLayout: AppSettings['defaultGraphLayout']): void {
+    this.settings.update((current) => ({ ...current, defaultGraphLayout }));
+    this.savedMessage.set('');
+  }
+
   updateDefaultProject(value: string): void {
     this.settings.update((current) => ({ ...current, defaultProjectId: value || null }));
     this.savedMessage.set('');

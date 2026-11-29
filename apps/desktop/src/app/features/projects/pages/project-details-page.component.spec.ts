@@ -11,6 +11,7 @@ import {
   graphGenerationReportSchema,
   graphNeighborhoodResultSchema,
   graphNodeQueryResultSchema,
+  graphSnapshotPageSchema,
   graphSummarySchema,
   scanHistoryItemSchema,
   scanResultSchema,
@@ -307,14 +308,18 @@ const graphNeighborhood = graphNeighborhoodResultSchema.parse({
   nodesTruncated: false,
   edgesTruncated: false,
 });
-const fileNeighborhood = graphNeighborhoodResultSchema.parse({
-  anchorNodeId: 'file:src/index.ts',
-  depth: 1,
-  limit: 250,
+const graphSnapshotPage = graphSnapshotPageSchema.parse({
+  projectId: project.id,
+  analysisId: analysisResult.analysisId,
+  scanId: result.id,
+  analysisStatus: analysisResult.status,
+  metrics: graphSummary.metrics,
+  nodesOffset: 0,
+  edgesOffset: 0,
+  nodesLimit: 5_000,
+  edgesLimit: 10_000,
   nodes: graphNodes.nodes,
   edges: graphNodes.edges,
-  nodesTruncated: false,
-  edgesTruncated: false,
 });
 const graphCycles = graphCycleReportSchema.parse({
   projectId: project.id,
@@ -348,6 +353,8 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     generate: ReturnType<typeof vi.fn>;
     summary: ReturnType<typeof vi.fn>;
     query: ReturnType<typeof vi.fn>;
+    snapshotPage: ReturnType<typeof vi.fn>;
+    exportJson: ReturnType<typeof vi.fn>;
     neighborhood: ReturnType<typeof vi.fn>;
     cycles: ReturnType<typeof vi.fn>;
     onProgress: ReturnType<typeof vi.fn>;
@@ -387,6 +394,8 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
       generate: vi.fn(async () => graphReport),
       summary: vi.fn(async () => graphSummary),
       query: vi.fn(async () => graphNodes),
+      snapshotPage: vi.fn(async () => graphSnapshotPage),
+      exportJson: vi.fn(async () => '{"schemaVersion":"1.0.0"}'),
       neighborhood: vi.fn(async () => graphNeighborhood),
       cycles: vi.fn(async () => graphCycles),
       onProgress: vi.fn((callback: (progress: GraphBuildProgress) => void) => {
@@ -419,7 +428,11 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
         },
         {
           provide: SettingsService,
-          useValue: { load: async () => ({ ...DEFAULT_APP_SETTINGS }) },
+          useValue: {
+            settings: () => ({ ...DEFAULT_APP_SETTINGS }),
+            load: async () => ({ ...DEFAULT_APP_SETTINGS }),
+            update: async (settings: typeof DEFAULT_APP_SETTINGS) => settings,
+          },
         },
         { provide: ActivatedRoute, useValue: { paramMap: params.asObservable() } },
         { provide: Router, useValue: { navigate: vi.fn(async () => true) } },
@@ -512,6 +525,10 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+    const explorer = fixture.debugElement.query(By.directive(GraphVisualizationComponent))
+      .componentInstance as GraphVisualizationComponent;
+    await vi.waitFor(() => expect(explorer.masterGraphLoaded()).toBe(true));
+    fixture.detectChanges();
     expect(graphService.generate).toHaveBeenCalledWith(
       project.id,
       result.id,
@@ -519,23 +536,28 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     );
     expect(graphService.summary).toHaveBeenCalledWith(project.id);
     expect(graphService.query).not.toHaveBeenCalled();
-    expect(graphService.neighborhood).toHaveBeenCalledWith(
-      project.id,
-      expect.objectContaining({
-        nodeId: `project:${project.id}`,
-        depth: 2,
-        direction: 'both',
-      }),
-    );
+    expect(graphService.snapshotPage).toHaveBeenCalledWith(project.id, {
+      nodesOffset: 0,
+      edgesOffset: 0,
+      nodesLimit: 5_000,
+      edgesLimit: 10_000,
+    });
+    expect(graphService.neighborhood).not.toHaveBeenCalled();
     expect(page.textContent).toContain('Dependency graph');
     expect(page.textContent).toContain('graph nodes');
     expect(page.textContent).toContain('Architecture Explorer');
-    expect(page.textContent).toContain('2 nodes and 1 relationships loaded for this view');
+    expect(page.textContent).toContain('2 visible nodes and 1 visible relationships');
+    expect(page.textContent).toContain('complete paged graph snapshot');
+    expect(page.textContent).toContain('Unsupported element count');
     expect(page.querySelector('.graph-canvas')).not.toBeNull();
     expect(page.textContent).toContain('Cycle paths (0 found)');
 
-    const explorer = fixture.debugElement.query(By.directive(GraphVisualizationComponent))
-      .componentInstance as GraphVisualizationComponent;
+    const completeNodeIds = explorer.masterNodes().map((node) => node.id);
+    explorer.showApplicationFlow();
+    expect(explorer.layoutFallbackWarning()).toContain('No supported flow relationships');
+    expect(explorer.nodes().map((node) => node.id)).toEqual(completeNodeIds);
+    expect(graphService.neighborhood).not.toHaveBeenCalled();
+
     explorer.searchText.set('AppComponent');
     explorer.toggleNodeType('service', false);
     graphService.query
@@ -589,19 +611,11 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     explorer.selectNodeById('file:src/index.ts');
     explorer.setNeighborhoodDepth('1');
     explorer.setNeighborhoodDirection('incoming');
-    graphService.neighborhood.mockResolvedValueOnce(fileNeighborhood);
     await explorer.exploreSelectedNode();
     fixture.detectChanges();
     expect(explorer.mode()).toBe('neighborhood');
-    expect(graphService.neighborhood).toHaveBeenLastCalledWith(
-      project.id,
-      expect.objectContaining({
-        nodeId: 'file:src/index.ts',
-        direction: 'incoming',
-        depth: 1,
-        limit: 250,
-      }),
-    );
+    expect(graphService.neighborhood).not.toHaveBeenCalled();
+    expect(explorer.nodes().map((node) => node.id)).toContain(`project:${project.id}`);
   });
 
   it('browses grounded node categories, searches project paths, and inspects source-backed graph context', async () => {
@@ -619,6 +633,8 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     const explorer = fixture.debugElement.query(By.directive(GraphVisualizationComponent))
       .componentInstance as GraphVisualizationComponent;
     const page = fixture.nativeElement as HTMLElement;
+    await vi.waitFor(() => expect(explorer.masterGraphLoaded()).toBe(true));
+    fixture.detectChanges();
     const fileCategory = page.querySelector(
       '.category-card[aria-label="Explore File, 1 nodes"]',
     ) as HTMLButtonElement | null;
@@ -629,24 +645,18 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     fixture.detectChanges();
 
     expect(explorer.mode()).toBe('category');
-    expect(page.textContent).toContain('File explorer');
-    expect(graphService.query).toHaveBeenCalledWith(
-      project.id,
-      expect.objectContaining({ types: ['file'], limit: 100, offset: 0 }),
-    );
+    expect(page.textContent).toContain('Category focus: all File nodes');
+    expect(explorer.nodes().map((node) => node.type)).toEqual(['file']);
+    expect(graphService.query).not.toHaveBeenCalled();
 
     explorer.toggleNodeType('file', false);
-    await vi.waitFor(() => expect(graphService.query).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(explorer.searchLoading()).toBe(false));
-    expect(explorer.mode()).toBe('search');
-    expect(graphService.query).toHaveBeenNthCalledWith(
-      2,
-      project.id,
-      expect.objectContaining({ types: expect.not.arrayContaining(['file']) }),
-    );
+    expect(explorer.mode()).toBe('category');
+    expect(explorer.isNodeTypeVisible('file')).toBe(false);
+    expect(explorer.visibleNodeCount()).toBe(0);
+    expect(graphService.query).not.toHaveBeenCalled();
     explorer.toggleNodeType('file', true);
-    await vi.waitFor(() => expect(graphService.query).toHaveBeenCalledTimes(3));
-    await vi.waitFor(() => expect(explorer.searchLoading()).toBe(false));
+    expect(explorer.isNodeTypeVisible('file')).toBe(true);
+    expect(explorer.visibleNodeCount()).toBe(1);
 
     const fileNode = graphNodes.nodes.find((node) => node.id === 'file:src/index.ts');
     expect(fileNode).toBeDefined();
@@ -692,6 +702,20 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
       }),
     );
     expect(page.querySelector('.result-path')?.textContent).toContain('src/index.ts');
+
+    const masterNodeIds = explorer.masterNodes().map((node) => node.id);
+    const masterEdgeIds = explorer.masterEdges().map((edge) => edge.id);
+    explorer.toggleCustomNodeSelection('file:src/index.ts', true);
+    explorer.showCustomGraph();
+    fixture.detectChanges();
+    expect(explorer.mode()).toBe('custom');
+    expect(explorer.nodes().map((node) => node.id)).toEqual(['file:src/index.ts']);
+    expect(explorer.masterNodes().map((node) => node.id)).toEqual(masterNodeIds);
+    expect(explorer.masterEdges().map((edge) => edge.id)).toEqual(masterEdgeIds);
+    expect(page.textContent).toContain('Custom graph focus');
+    explorer.collapsePreviousView();
+    fixture.detectChanges();
+    expect(explorer.mode()).toBe('search');
   });
 
   it('shows analysis progress, cancels an in-flight worker, and surfaces worker errors', async () => {

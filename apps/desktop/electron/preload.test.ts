@@ -9,6 +9,7 @@ const electronMocks = vi.hoisted(() => {
     defaultProjectId: null,
     confirmBeforeRemovingProject: true,
     recentProjectsLimit: 10,
+    defaultGraphLayout: 'architecture',
   };
   const eventListeners = new Map<string, (...args: unknown[]) => void>();
   const removeListener = vi.fn((channel: string) => eventListeners.delete(channel));
@@ -91,6 +92,7 @@ describe('secure preload bridge', () => {
       'onProgress',
       'query',
       'shortestPath',
+      'snapshotPage',
       'summary',
     ]);
     expect('send' in api).toBe(false);

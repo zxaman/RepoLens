@@ -164,6 +164,14 @@ describe('secure analysis and scan preload APIs', () => {
       api.graphs.query(projectId, { types: ['file'], pathPrefix: 'src', limit: 10 }),
     ).resolves.toEqual({ ok: true, data: null });
     await expect(
+      api.graphs.snapshotPage(projectId, {
+        nodesOffset: 0,
+        edgesOffset: 0,
+        nodesLimit: 5_000,
+        edgesLimit: 10_000,
+      }),
+    ).resolves.toEqual({ ok: true, data: null });
+    await expect(
       api.graphs.neighborhood(projectId, { nodeId: `project:${projectId}`, depth: 2 }),
     ).resolves.toEqual({ ok: true, data: null });
     await expect(
@@ -191,6 +199,13 @@ describe('secure analysis and scan preload APIs', () => {
       {
         channel: IPC_CHANNELS.graphsQuery,
         payload: { projectId, query: { types: ['file'], pathPrefix: 'src', limit: 10 } },
+      },
+      {
+        channel: IPC_CHANNELS.graphsSnapshotPage,
+        payload: {
+          projectId,
+          query: { nodesOffset: 0, edgesOffset: 0, nodesLimit: 5_000, edgesLimit: 10_000 },
+        },
       },
       {
         channel: IPC_CHANNELS.graphsNeighborhood,

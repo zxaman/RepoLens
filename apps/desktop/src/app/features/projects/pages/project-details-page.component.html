@@ -876,13 +876,16 @@
                           Validated graph data: {{ summary.metrics.fileCount }} files ·
                           {{ summary.metrics.folderCount }} folders ·
                           {{ summary.metrics.symbolCount }} symbols ·
-                          {{ summary.metrics.cyclicComponentCount }} cyclic component(s). The
-                          explorer starts with the project neighborhood and loads additional records
-                          through bounded search and expansion.
+                          {{ summary.metrics.nodeCount }} nodes ·
+                          {{ summary.metrics.edgeCount }} relationships. The explorer loads the
+                          complete paged graph snapshot without rerunning analysis when layouts
+                          change.
                         </p>
                         <app-graph-visualization
                           [projectId]="summary.projectId"
                           [summary]="summary"
+                          [analysis]="currentAnalysis()"
+                          [scan]="currentScan()"
                         ></app-graph-visualization>
                       }
                       @if (graphCycles(); as cycles) {

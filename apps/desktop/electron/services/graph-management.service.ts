@@ -23,6 +23,8 @@ import type {
   GraphNodeQueryResult,
   GraphPathQuery,
   GraphPathResult,
+  GraphSnapshotPage,
+  GraphSnapshotQuery,
   GraphSummary,
   GraphTraversalResult,
 } from '@repolens/shared';
@@ -329,6 +331,14 @@ export class GraphManagementService {
   async query(projectId: string, query: GraphNodeQuery): Promise<GraphNodeQueryResult | null> {
     const graph = await this.getGraph(projectId);
     return graph?.queryNodes(query) ?? null;
+  }
+
+  async snapshotPage(
+    projectId: string,
+    query: GraphSnapshotQuery,
+  ): Promise<GraphSnapshotPage | null> {
+    const graph = await this.getGraph(projectId);
+    return graph?.snapshotPage(query) ?? null;
   }
 
   async neighborhood(

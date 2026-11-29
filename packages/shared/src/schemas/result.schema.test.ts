@@ -33,5 +33,17 @@ describe('IPC result contracts', () => {
     expect(
       appSettingsSchema.safeParse({ ...DEFAULT_APP_SETTINGS, recentProjectsLimit: 0 }).success,
     ).toBe(false);
+    expect(
+      appSettingsSchema.parse({
+        theme: 'system',
+        defaultProjectId: null,
+        confirmBeforeRemovingProject: true,
+        recentProjectsLimit: 10,
+      }).defaultGraphLayout,
+    ).toBe('architecture');
+    expect(
+      appSettingsSchema.safeParse({ ...DEFAULT_APP_SETTINGS, defaultGraphLayout: 'unknown' })
+        .success,
+    ).toBe(false);
   });
 });

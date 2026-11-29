@@ -262,6 +262,24 @@ describe('graph management service', () => {
       metrics: { fileCount: 2, dependencyEdgeCount: 1, unresolvedDependencyCount: 1 },
     });
     await expect(
+      service.snapshotPage(projectId, {
+        nodesOffset: 0,
+        edgesOffset: 0,
+        nodesLimit: 2,
+        edgesLimit: 2,
+      }),
+    ).resolves.toMatchObject({
+      projectId,
+      analysisId,
+      scanId,
+      nodesOffset: 0,
+      edgesOffset: 0,
+      nodesLimit: 2,
+      edgesLimit: 2,
+      nodes: expect.any(Array),
+      edges: expect.any(Array),
+    });
+    await expect(
       service.query(projectId, { types: ['function'], exported: true }),
     ).resolves.toMatchObject({
       total: 1,

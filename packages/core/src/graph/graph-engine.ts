@@ -15,6 +15,8 @@ import {
   graphPathQuerySchema,
   graphPathResultSchema,
   graphSummarySchema,
+  graphSnapshotPageSchema,
+  graphSnapshotQuerySchema,
   graphTraversalResultSchema,
   GRAPH_MAX_DEPENDENCIES,
   GRAPH_MAX_EDGES,
@@ -42,6 +44,8 @@ import {
   type GraphNodeQueryResult,
   type GraphPathQuery,
   type GraphPathResult,
+  type GraphSnapshotPage,
+  type GraphSnapshotQuery,
   type GraphSummary,
   type GraphTraversalResult,
 } from '@repolens/shared';
@@ -131,6 +135,8 @@ export class ProjectGraph {
   private readonly graph: MultiDirectedGraph<GraphNodeAttributes, GraphEdgeAttributes>;
   private readonly dependencyGraph: DirectedGraph<GraphNodeAttributes, GraphEdgeAttributes>;
   private readonly dependencyReferences: readonly GraphDependencyReference[];
+  private readonly sortedNodeIds: readonly string[];
+  private readonly sortedEdgeIds: readonly string[];
   private readonly metadata: Pick<
     GraphExport,
     'projectId' | 'analysisId' | 'scanId' | 'analysisStatus'
@@ -147,6 +153,8 @@ export class ProjectGraph {
     this.metadata = Object.freeze({ ...metadata });
     this.graph = graph;
     this.dependencyGraph = dependencyGraph;
+    this.sortedNodeIds = Object.freeze(graph.nodes().sort(compareStrings));
+    this.sortedEdgeIds = Object.freeze(graph.edges().sort(compareStrings));
     this.dependencyReferences = Object.freeze(
       [...dependencies]
         .sort((left, right) => compareStrings(left.id, right.id))
@@ -564,15 +572,27 @@ export class ProjectGraph {
     return graphCycleReportSchema.parse(report);
   }
 
+  snapshotPage(query: GraphSnapshotQuery): GraphSnapshotPage {
+    const options = graphSnapshotQuerySchema.parse(query);
+    return graphSnapshotPageSchema.parse({
+      ...this.metadata,
+      metrics: this.graphMetrics,
+      nodesOffset: options.nodesOffset,
+      edgesOffset: options.edgesOffset,
+      nodesLimit: options.nodesLimit,
+      edgesLimit: options.edgesLimit,
+      nodes: this.sortedNodeIds
+        .slice(options.nodesOffset, options.nodesOffset + options.nodesLimit)
+        .map((nodeId) => getNodeDto(this.graph, nodeId)),
+      edges: this.sortedEdgeIds
+        .slice(options.edgesOffset, options.edgesOffset + options.edgesLimit)
+        .map((edgeId) => getEdgeDto(this.graph, edgeId)),
+    });
+  }
+
   toExport(): GraphExport {
-    const nodes = this.graph
-      .nodes()
-      .sort((left, right) => compareStrings(left, right))
-      .map((nodeId) => getNodeDto(this.graph, nodeId));
-    const edges = this.graph
-      .edges()
-      .sort((left, right) => compareStrings(left, right))
-      .map((edgeId) => getEdgeDto(this.graph, edgeId));
+    const nodes = this.sortedNodeIds.map((nodeId) => getNodeDto(this.graph, nodeId));
+    const edges = this.sortedEdgeIds.map((edgeId) => getEdgeDto(this.graph, edgeId));
     return graphExportSchema.parse({
       schemaVersion: '1.0.0',
       ...this.metadata,
