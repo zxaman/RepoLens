@@ -365,6 +365,14 @@
   min-width: 0;
 }
 
+.filter-help {
+  display: block;
+  margin: 0.35rem 0 0.55rem;
+  color: var(--rl-secondary-text);
+  font-size: 0.68rem;
+  line-height: 1.45;
+}
+
 .filter-options {
   display: flex;
   flex-wrap: wrap;

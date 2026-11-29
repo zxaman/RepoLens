@@ -122,6 +122,13 @@
   @if (largeGraphWarning(); as warning) {
     <p class="explorer-note large-graph-warning" role="status">{{ warning }}</p>
   }
+  @if (layoutMode() === 'dependencies') {
+    <p class="explorer-note scope-note" role="status">
+      Detailed Dependency shows the validated file nodes and analyzer-emitted import edges only.
+      Architecture nodes and all other relationships remain in the master graph; choose Complete
+      Architecture to restore the complete hierarchy.
+    </p>
+  }
   @if (completeGraphLoading()) {
     <div class="graph-load-progress" role="status" aria-live="polite">
       <strong>Loading the complete validated graph snapshot… {{ graphLoadPercent() }}%</strong>
@@ -275,6 +282,10 @@
       </fieldset>
       <fieldset>
         <legend>Visible relationship types</legend>
+        <small class="filter-help">
+          Contains links are off by default because Architecture uses compound parents; enable
+          Contains here to draw the explicit structural relationships too.
+        </small>
         <div class="filter-options">
           @for (type of edgeTypes; track type) {
             <label>
@@ -438,7 +449,7 @@
       <select [value]="layoutMode()" (change)="setLayout($any($event.target).value)">
         <option value="architecture">Complete Architecture</option>
         <option value="hierarchical">Hierarchical</option>
-        <option value="dependencies">Dependency</option>
+        <option value="dependencies">Detailed Dependency</option>
         <option value="application-flow">Application Flow</option>
         <option value="radial">Circular / Radial</option>
         <option value="force">Force-Directed</option>
