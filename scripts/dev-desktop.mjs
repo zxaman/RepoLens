@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
+const requireDesktopPackage = createRequire(resolve(repositoryRoot, 'apps/desktop/package.json'));
 const rendererUrl = 'http://127.0.0.1:4200/';
 const rendererStartupTimeoutMilliseconds = 5 * 60_000;
 const children = new Set();
@@ -35,6 +37,16 @@ function runNpm(args) {
       }
     });
   });
+}
+
+function verifyDesktopDependencies() {
+  try {
+    requireDesktopPackage.resolve('cytoscape');
+  } catch {
+    throw new Error(
+      'The desktop dependency "cytoscape" is missing from node_modules. Run `npm ci` from the repository root (after pulling dependency updates), then retry `npm run dev:desktop`.',
+    );
+  }
 }
 
 async function waitForRenderer(child, timeoutMilliseconds = rendererStartupTimeoutMilliseconds) {
@@ -86,6 +98,7 @@ process.on('SIGTERM', () => {
 });
 
 try {
+  verifyDesktopDependencies();
   await runNpm(['run', 'build:packages']);
   await runNpm(['run', 'build:electron', '--workspace=@repolens/desktop']);
 
