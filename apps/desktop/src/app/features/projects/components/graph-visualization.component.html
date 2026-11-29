@@ -9,18 +9,24 @@
       </p>
     </div>
     <span class="explorer-status" [attr.data-status]="status()" role="status" aria-live="polite">
-      @switch (status()) {
-        @case ('loading') {
-          Loading graph neighborhood…
-        }
-        @case ('success') {
-          Interactive graph ready
-        }
-        @case ('empty') {
-          No matching nodes
-        }
-        @case ('error') {
-          Graph data unavailable
+      @if (searchLoading()) {
+        Searching graph…
+      } @else if (neighborhoodLoading()) {
+        Loading neighborhood…
+      } @else {
+        @switch (status()) {
+          @case ('loading') {
+            Loading graph neighborhood…
+          }
+          @case ('success') {
+            Interactive graph ready
+          }
+          @case ('empty') {
+            No matching nodes
+          }
+          @case ('error') {
+            Graph data unavailable
+          }
         }
       }
     </span>
@@ -28,21 +34,21 @@
 
   <form class="graph-search" (submit)="searchGraph($event)">
     <label>
-      Search node names
+      Search names and project paths
       <input
         type="search"
-        [value]="searchName()"
-        placeholder="For example: AppComponent or UserService"
-        (input)="searchName.set($any($event.target).value)"
+        [value]="searchText()"
+        placeholder="For example: UserService, app.component.ts, or src/app"
+        (input)="searchText.set($any($event.target).value); scheduleSearch()"
       />
     </label>
     <label>
-      Project path prefix
+      Optional folder path prefix
       <input
         type="text"
         [value]="searchPath()"
         placeholder="src/app/services"
-        (input)="searchPath.set($any($event.target).value)"
+        (input)="searchPath.set($any($event.target).value); scheduleSearch()"
       />
     </label>
     <div class="search-actions">
@@ -54,6 +60,57 @@
       </button>
     </div>
   </form>
+
+  <section class="category-explorer" aria-label="Explore graph node categories">
+    <div class="section-heading">
+      <div>
+        <h6>Node categories</h6>
+        <p>
+          Counts come from the validated graph summary. Selecting a category loads its real nodes.
+        </p>
+      </div>
+      <label class="category-search">
+        <span>Filter categories</span>
+        <input
+          type="search"
+          [value]="categorySearch()"
+          placeholder="Filter categories"
+          (input)="categorySearch.set($any($event.target).value)"
+        />
+      </label>
+    </div>
+    <div class="category-grid">
+      @for (entry of filteredNodeCategoryCounts(); track entry.type) {
+        <button
+          type="button"
+          class="category-card"
+          [class.active]="activeCategory() === entry.type"
+          [attr.aria-pressed]="activeCategory() === entry.type"
+          [disabled]="entry.count === 0 || searchLoading()"
+          [attr.aria-label]="'Explore ' + nodeTypeLabel(entry.type) + ', ' + entry.count + ' nodes'"
+          (click)="exploreCategory(entry.type)"
+        >
+          <span>{{ nodeTypeLabel(entry.type) }}</span>
+          <strong>{{ entry.count }}</strong>
+        </button>
+      } @empty {
+        <p class="empty-inline">No node categories match this filter.</p>
+      }
+    </div>
+    <div class="dedicated-explorers" aria-label="Analyzer-extracted symbol explorers">
+      <span>Analyzer-extracted explorers</span>
+      @for (type of semanticExplorerTypes; track type) {
+        <button
+          type="button"
+          class="button-secondary"
+          [disabled]="nodeTypeCount(type) === 0 || searchLoading()"
+          (click)="exploreCategory(type)"
+        >
+          {{ nodeTypeLabel(type) }} · {{ nodeTypeCount(type) }}
+        </button>
+      }
+    </div>
+  </section>
 
   <details class="graph-filters">
     <summary>
@@ -71,7 +128,9 @@
                 [checked]="isNodeTypeVisible(type)"
                 (change)="toggleNodeType(type, $any($event.target).checked)"
               />
-              <span>{{ type }}</span>
+              <span
+                >{{ nodeTypeLabel(type) }} <small>({{ nodeTypeCount(type) }})</small></span
+              >
             </label>
           }
         </div>
@@ -86,7 +145,9 @@
                 [checked]="isEdgeTypeVisible(type)"
                 (change)="toggleEdgeType(type, $any($event.target).checked)"
               />
-              <span>{{ type }}</span>
+              <span
+                >{{ nodeTypeLabel(type) }} <small>({{ edgeTypeCount(type) }})</small></span
+              >
             </label>
           }
         </div>
@@ -95,25 +156,72 @@
     <button type="button" class="button-link" (click)="resetFilters()">Show all types</button>
   </details>
 
-  @if (mode() === 'search' && status() !== 'error') {
-    <p class="explorer-note" role="status">
-      Showing {{ searchLoaded() }} of {{ searchTotal() }} matching nodes. Search results are paged;
-      expand a selected node to load its actual connected relationships.
-    </p>
-    @if (searchHasMore()) {
-      <button
-        type="button"
-        class="button-secondary load-more-button"
-        [disabled]="searchLoading() || searchLoaded() >= 600"
-        (click)="loadMoreSearchResults()"
-      >
-        @if (searchLoaded() >= 600) {
-          600-node search view limit reached — refine filters to continue
-        } @else {
-          {{ searchLoading() ? 'Loading matches…' : 'Load next search page' }}
+  @if (mode() === 'search' || mode() === 'category') {
+    <section class="graph-results" aria-label="Graph search results">
+      <div class="section-heading results-heading">
+        <div>
+          <h6>
+            @if (mode() === 'category' && activeCategory(); as category) {
+              {{ nodeTypeLabel(category) }} explorer
+            } @else {
+              Project-wide search results
+            }
+          </h6>
+          <p>
+            Showing {{ searchLoaded() }} of {{ searchTotal() }} matching nodes. Select a row to
+            focus, highlight, and inspect that node.
+          </p>
+        </div>
+        @if (canCollapse()) {
+          <button type="button" class="button-secondary" (click)="collapsePreviousView()">
+            Collapse to previous view
+          </button>
         }
+      </div>
+      @if (searchResults().length > 0) {
+        <ul class="results-list" aria-label="Name, type, and project-relative file path">
+          @for (node of searchResults(); track node.id) {
+            <li>
+              <button
+                type="button"
+                class="result-row"
+                [class.active]="selectedNode()?.id === node.id"
+                [attr.aria-pressed]="selectedNode()?.id === node.id"
+                (click)="selectSearchResult(node)"
+              >
+                <span class="result-name" [title]="displayName(node)">{{ displayName(node) }}</span>
+                <span class="result-type">{{ nodeTypeLabel(node.type) }}</span>
+                <code class="result-path">{{ pathForNode(node) || 'Project root' }}</code>
+              </button>
+            </li>
+          }
+        </ul>
+      } @else if (!searchLoading()) {
+        <p class="empty-inline">No graph nodes match this query.</p>
+      }
+      @if (searchHasMore()) {
+        <button
+          type="button"
+          class="button-secondary load-more-button"
+          [disabled]="searchLoading() || searchLoaded() >= 600"
+          (click)="loadMoreSearchResults()"
+        >
+          @if (searchLoaded() >= 600) {
+            600-node search view limit reached — refine the query
+          } @else {
+            {{ searchLoading() ? 'Loading matches…' : 'Load next results page' }}
+          }
+        </button>
+      }
+    </section>
+  }
+
+  @if (mode() === 'neighborhood' && canCollapse()) {
+    <div class="navigation-actions">
+      <button type="button" class="button-secondary" (click)="collapsePreviousView()">
+        Collapse to previous view
       </button>
-    }
+    </div>
   }
 
   @if (neighborhoodNodesTruncated() || neighborhoodEdgesTruncated()) {
@@ -128,8 +236,7 @@
       @if (neighborhoodEdgesTruncated()) {
         for relationships
       }
-      . The complete graph remains in memory; reduce the neighborhood depth, use filters, or explore
-      a narrower node.
+      . Results remain bounded. Reduce neighborhood depth, use filters, or explore a narrower node.
     </p>
   }
 
@@ -146,12 +253,12 @@
     <p class="explorer-state" role="status">
       Loading validated nodes and relationships from the in-memory graph…
     </p>
-  } @else if (status() === 'empty') {
+  } @else if (status() === 'empty' && mode() !== 'search' && mode() !== 'category') {
     <div class="explorer-state" role="status">
       <strong>No nodes match this view.</strong>
       <span>Change the search or filters, or return to the project overview.</span>
     </div>
-  } @else if (status() === 'error') {
+  } @else if (status() === 'error' && !queryError()) {
     <div class="explorer-state" role="alert">
       <strong>The graph could not be loaded.</strong>
       <span>Regenerate the graph if its in-memory data has expired, then try again.</span>
@@ -161,7 +268,7 @@
     </div>
   }
 
-  <div class="explorer-toolbar" aria-label="Graph viewport controls">
+  <div class="explorer-toolbar" aria-label="Graph viewport and layout controls">
     <div class="viewport-actions">
       <button type="button" class="button-secondary" (click)="zoomBy(1.25)" aria-label="Zoom in">
         +
@@ -173,40 +280,94 @@
       <button type="button" class="button-secondary" (click)="centerGraph()">Center</button>
       <button type="button" class="button-secondary" (click)="resetView()">Reset view</button>
     </div>
+    <label class="layout-control">
+      Layout
+      <select [value]="layoutMode()" (change)="setLayout($any($event.target).value)">
+        <option value="architecture">Architecture</option>
+        <option value="dependencies">Dependencies</option>
+        <option value="services">Services</option>
+        <option value="components">Components</option>
+        <option value="supported-flow">Supported import/export flow</option>
+      </select>
+    </label>
+    <label class="display-toggle">
+      <input
+        type="checkbox"
+        [checked]="showAllLabels()"
+        (change)="setShowAllLabels($any($event.target).checked)"
+      />
+      Show all labels
+    </label>
+    <label class="display-toggle">
+      <input
+        type="checkbox"
+        [checked]="neighborhoodOnly()"
+        (change)="setNeighborhoodOnly($any($event.target).checked)"
+      />
+      Selected node and 1-hop neighbors
+    </label>
     <span
-      >Scroll to zoom · drag the background to pan · drag nodes to reposition · double-click a node
-      to explore</span
+      >Scroll to zoom · drag background to pan · drag nodes to reposition · double-click to
+      expand</span
     >
   </div>
 
   <div class="explorer-main">
-    <div
-      #graphCanvas
-      class="graph-canvas"
-      role="img"
-      aria-label="Cytoscape project architecture graph. Nodes and directed relationships are interactive."
-      [attr.aria-hidden]="status() !== 'success'"
-    ></div>
+    <div class="graph-stage">
+      <div
+        #graphCanvas
+        class="graph-canvas"
+        role="img"
+        aria-label="Cytoscape project architecture graph. Nodes and directed relationships are interactive."
+        [attr.aria-hidden]="status() !== 'success'"
+      ></div>
+      @if (hoveredNode(); as node) {
+        <div class="graph-tooltip" role="status">
+          <strong>{{ displayName(node) }}</strong>
+          <span>{{ nodeTypeLabel(node.type) }} · {{ pathForNode(node) || 'Project root' }}</span>
+          @if (node.location) {
+            <code>{{ sourceLocationLabel(node.location) }}</code>
+          }
+        </div>
+      }
+    </div>
 
     <aside class="node-inspector" aria-label="Selected graph item details" aria-live="polite">
       @if (selectedNode(); as node) {
         <div class="inspector-heading">
-          <span class="type-badge" [attr.data-type]="node.type">{{ node.type }}</span>
+          <span class="type-badge" [attr.data-type]="node.type">{{
+            nodeTypeLabel(node.type)
+          }}</span>
           <button type="button" class="button-link" (click)="clearSelection()">Clear</button>
         </div>
-        <h6>{{ node.name }}</h6>
+        <h6>{{ displayName(node) }}</h6>
         <dl>
-          <dt>Project path</dt>
+          <dt>Project-relative path</dt>
           <dd>
             <code>{{ pathForNode(node) || 'Project root' }}</code>
           </dd>
+          <dt>Parent / module</dt>
+          <dd>
+            @if (node.type === 'project') {
+              Project root
+            } @else if (parentNodeFor(node); as parent) {
+              <span>{{ displayName(parent) }}</span>
+              @if (pathForNode(parent)) {
+                <code>{{ pathForNode(parent) }}</code>
+              }
+            } @else if (inspectorLoading()) {
+              Loading source parent…
+            } @else {
+              No containment parent is present in the returned graph evidence.
+            }
+          </dd>
           @if (node.symbolKind) {
-            <dt>Source symbol kind</dt>
+            <dt>Symbol kind</dt>
             <dd>{{ node.symbolKind }}</dd>
           }
           @if (node.exported !== undefined) {
-            <dt>Exported</dt>
-            <dd>{{ node.exported ? 'Yes' : 'No' }}</dd>
+            <dt>Export status</dt>
+            <dd>{{ node.exported ? 'Exported' : 'Not exported' }}</dd>
           }
           @if (node.location) {
             <dt>Source location</dt>
@@ -214,11 +375,85 @@
               <code>{{ sourceLocationLabel(node.location) }}</code>
             </dd>
           }
-          <dt>Graph ID</dt>
-          <dd class="graph-id">
-            <code>{{ node.id }}</code>
-          </dd>
         </dl>
+        <details class="technical-details">
+          <summary>Technical identifiers</summary>
+          <dl>
+            <dt>Graph node ID</dt>
+            <dd class="graph-id">
+              <code>{{ node.id }}</code>
+            </dd>
+            @if (node.symbolId) {
+              <dt>Analyzer symbol ID</dt>
+              <dd class="graph-id">
+                <code>{{ node.symbolId }}</code>
+              </dd>
+            }
+          </dl>
+        </details>
+
+        <div class="source-actions">
+          @if (sourcePathForNode(node); as sourcePath) {
+            <button type="button" class="button-secondary" (click)="navigateToSourceFile(node)">
+              Focus source file in graph
+            </button>
+            <button
+              type="button"
+              class="button-secondary"
+              [disabled]="sourceFileLoading()"
+              (click)="revealNodeSource(node)"
+            >
+              {{ sourceFileLoading() ? 'Revealing…' : 'Reveal source file' }}
+            </button>
+          }
+        </div>
+
+        <section class="inspector-relationships" aria-label="Direct graph relationships">
+          <h6>Direct relationships</h6>
+          @if (inspectorLoading()) {
+            <p class="inspector-note">Loading source-backed relationships…</p>
+          }
+          @if (inspectorError()) {
+            <p class="inspector-error" role="status">{{ inspectorError() }}</p>
+          }
+          @if (relationshipsForNode(node); as relationships) {
+            @if (relationships.length > 0) {
+              <ul>
+                @for (relationship of relationships; track relationship.edge.id) {
+                  <li>
+                    <span
+                      class="type-badge relationship-badge"
+                      [attr.data-type]="relationship.edge.type"
+                    >
+                      {{ nodeTypeLabel(relationship.edge.type) }}
+                    </span>
+                    <span>{{
+                      relationship.direction === 'outgoing' ? 'Outgoing to' : 'Incoming from'
+                    }}</span>
+                    <strong>{{ displayName(relationship.otherNode) }}</strong>
+                    <code>{{ pathForNode(relationship.otherNode) || 'Project root' }}</code>
+                    @if (relationship.edge.specifier) {
+                      <small
+                        >Specifier: <code>{{ relationship.edge.specifier }}</code></small
+                      >
+                    }
+                    @if (relationship.edge.name) {
+                      <small
+                        >Evidence name: <code>{{ relationship.edge.name }}</code></small
+                      >
+                    }
+                  </li>
+                }
+              </ul>
+            } @else if (!inspectorLoading()) {
+              <p class="inspector-note">No direct relationships were returned for this node.</p>
+            }
+          }
+          @if (inspectorRelationshipsTruncated()) {
+            <p class="inspector-note">Relationship details reached the graph query safety limit.</p>
+          }
+        </section>
+
         <div class="explore-controls">
           <label>
             Neighborhood depth
@@ -248,7 +483,7 @@
             [disabled]="neighborhoodLoading()"
             (click)="exploreSelectedNode()"
           >
-            {{ neighborhoodLoading() ? 'Loading neighborhood…' : 'Explore neighbors' }}
+            {{ neighborhoodLoading() ? 'Expanding…' : 'Expand neighbors' }}
           </button>
           <button type="button" class="button-secondary" (click)="focusSelected()">
             Focus selected
@@ -256,7 +491,9 @@
         </div>
       } @else if (selectedEdge(); as edge) {
         <div class="inspector-heading">
-          <span class="type-badge" [attr.data-type]="edge.type">{{ edge.type }}</span>
+          <span class="type-badge" [attr.data-type]="edge.type">{{
+            nodeTypeLabel(edge.type)
+          }}</span>
           <button type="button" class="button-link" (click)="clearSelection()">Clear</button>
         </div>
         <h6>Directed relationship</h6>
@@ -276,7 +513,9 @@
           }
           @if (edge.name) {
             <dt>Export name</dt>
-            <dd>{{ edge.name }}</dd>
+            <dd>
+              <code>{{ edge.name }}</code>
+            </dd>
           }
           @if (edge.isTypeOnly !== undefined) {
             <dt>Type-only</dt>
@@ -286,41 +525,69 @@
           <dd>
             <code>{{ sourceLocationLabel(edge.sourceLocation) }}</code>
           </dd>
-          @if (edge.evidenceId) {
-            <dt>Evidence ID</dt>
-            <dd class="graph-id">
-              <code>{{ edge.evidenceId }}</code>
-            </dd>
-          }
-          <dt>Relationship ID</dt>
-          <dd class="graph-id">
-            <code>{{ edge.id }}</code>
-          </dd>
         </dl>
+        <details class="technical-details">
+          <summary>Technical identifiers</summary>
+          <dl>
+            @if (edge.evidenceId) {
+              <dt>Analyzer evidence ID</dt>
+              <dd class="graph-id">
+                <code>{{ edge.evidenceId }}</code>
+              </dd>
+            }
+            <dt>Graph relationship ID</dt>
+            <dd class="graph-id">
+              <code>{{ edge.id }}</code>
+            </dd>
+          </dl>
+        </details>
+        @if (edge.sourceLocation) {
+          <button
+            type="button"
+            class="button-secondary"
+            [disabled]="sourceFileLoading()"
+            (click)="revealEdgeSource(edge)"
+          >
+            {{ sourceFileLoading() ? 'Revealing…' : 'Reveal evidence source file' }}
+          </button>
+        }
         <button type="button" class="button-secondary" (click)="focusSelected()">
           Focus relationship
         </button>
       } @else {
         <div class="inspector-empty">
-          <strong>Select a node or arrow</strong>
-          <span>Inspect source details, then expand the selected node's neighborhood.</span>
+          <strong>Select a result, node, or arrow</strong>
+          <span>Inspect source evidence, direct relationships, and export metadata.</span>
         </div>
+      }
+      @if (sourceFileError()) {
+        <p class="inspector-error" role="alert">{{ sourceFileError() }}</p>
       }
     </aside>
   </div>
 
   <footer class="graph-legend" aria-label="Graph type legend">
+    <span class="legend-title">Nodes</span>
     @for (type of nodeTypes; track type) {
-      <span><i class="legend-node" [attr.data-type]="type"></i>{{ type }}</span>
+      <span
+        ><i class="legend-node" [attr.data-type]="type"></i>{{ nodeTypeLabel(type) }} ·
+        {{ nodeTypeCount(type) }}</span
+      >
     }
+    <span class="legend-title">Relationships</span>
     @for (type of edgeTypes; track type) {
-      <span><i class="legend-edge" [attr.data-type]="type"></i>{{ type }} →</span>
+      <span
+        ><i class="legend-edge" [attr.data-type]="type"></i>{{ nodeTypeLabel(type) }} ·
+        {{ edgeTypeCount(type) }}</span
+      >
     }
   </footer>
   <p class="explorer-footnote">
-    The view is bounded to {{ neighborhoodNodeLimit }} nodes per neighborhood,
-    {{ neighborhoodDepthLimit }} hops, and 600 paged search results. Use search, type filters, and
-    neighborhood expansion to explore more; underlying graph records are retained and every
-    displayed edge must connect two returned graph nodes.
+    Views are bounded to {{ neighborhoodNodeLimit }} nodes per neighborhood,
+    {{ neighborhoodDepthLimit }}
+    hops, and 600 paged search results. Counts and explorers use analyzer-backed graph records only;
+    the current graph emits containment, resolved import, and export evidence. A zero-count reserved
+    category is not inferred from names. Calls, API routes, and ORM relationships are not
+    fabricated.
   </p>
 </section>

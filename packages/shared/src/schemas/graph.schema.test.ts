@@ -5,6 +5,7 @@ import {
   graphGenerationReportSchema,
   graphNeighborhoodResultSchema,
   graphNodeQueryResultSchema,
+  graphNodeQuerySchema,
   graphNodeSchema,
   type GraphExport,
 } from './graph.schema.js';
@@ -206,6 +207,16 @@ describe('graph shared schemas', () => {
     };
     expect(graphNodeSchema.safeParse(symbolNode).success).toBe(true);
     expect(graphNodeSchema.safeParse({ ...symbolNode, id: 'symbol:other' }).success).toBe(false);
+  });
+
+  it('validates and trims bounded project-wide search terms', () => {
+    expect(graphNodeQuerySchema.parse({ search: '  src/COMPONENT  ' })).toMatchObject({
+      search: 'src/COMPONENT',
+      limit: 100,
+      offset: 0,
+    });
+    expect(graphNodeQuerySchema.safeParse({ search: '   ' }).success).toBe(false);
+    expect(graphNodeQuerySchema.safeParse({ search: 'x'.repeat(257) }).success).toBe(false);
   });
 
   it('validates bounded graph pages and requires every returned edge endpoint on the page', () => {

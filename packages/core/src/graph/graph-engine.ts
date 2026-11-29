@@ -263,7 +263,8 @@ export class ProjectGraph {
   queryNodes(query: GraphNodeQuery = {}): GraphNodeQueryResult {
     const options = graphNodeQuerySchema.parse(query);
     const typeFilter = options.types === undefined ? null : new Set(options.types);
-    const nameFilter = options.name?.toLowerCase();
+    const searchFilter = options.search?.toLocaleLowerCase('en-US');
+    const nameFilter = options.name?.toLocaleLowerCase('en-US');
     const matching = this.graph
       .nodes()
       .sort((left, right) => compareStrings(left, right))
@@ -272,8 +273,20 @@ export class ProjectGraph {
         if (typeFilter !== null && !typeFilter.has(node.type)) {
           return false;
         }
-        if (nameFilter !== undefined && !node.name.toLowerCase().includes(nameFilter)) {
+        if (
+          nameFilter !== undefined &&
+          !node.name.toLocaleLowerCase('en-US').includes(nameFilter)
+        ) {
           return false;
+        }
+        if (searchFilter !== undefined) {
+          const searchableName = node.name.toLocaleLowerCase('en-US');
+          const searchablePath = (node.relativePath ?? node.filePath ?? '').toLocaleLowerCase(
+            'en-US',
+          );
+          if (!searchableName.includes(searchFilter) && !searchablePath.includes(searchFilter)) {
+            return false;
+          }
         }
         if (options.exported !== undefined && node.exported !== options.exported) {
           return false;
@@ -785,7 +798,7 @@ export async function buildProjectGraph(
     id: projectNodeId,
     projectId: analysis.projectId,
     type: 'project',
-    name: options.projectName?.trim() || analysis.projectId,
+    name: options.projectName?.trim() || 'Project',
   });
 
   for (const folderPath of [...folderPaths].sort((left, right) => compareStrings(left, right))) {
@@ -823,7 +836,7 @@ export async function buildProjectGraph(
       id,
       projectId: analysis.projectId,
       type,
-      name: symbol.name,
+      name: humanReadableSymbolName(symbol),
       filePath: symbol.location.filePath,
       symbolId: symbol.id,
       symbolKind: symbol.kind,
@@ -1259,6 +1272,29 @@ function graphSymbolType(
     default:
       return null;
   }
+}
+
+/** Replaces parser placeholders with a label derived from the actual source record, never its ID. */
+function humanReadableSymbolName(symbol: AnalysisSymbol): string {
+  const name = symbol.name.trim();
+  const internalIdentity = /^(?:project|folder|file|symbol):/i.test(name);
+  if (
+    name.length > 0 &&
+    name !== symbol.id &&
+    !internalIdentity &&
+    name !== '<anonymous>' &&
+    name.toLocaleLowerCase('en-US') !== 'anonymous' &&
+    name.toLocaleLowerCase('en-US') !== 'default'
+  ) {
+    return name;
+  }
+
+  const kind = symbol.kind
+    .split('-')
+    .map((part) => part.charAt(0).toLocaleUpperCase('en-US') + part.slice(1))
+    .join(' ');
+  const fileName = basename(symbol.location.filePath);
+  return `${name === 'default' ? 'Default' : 'Anonymous'} ${kind} · ${fileName}:${symbol.location.startLine}`;
 }
 
 async function calculateMetrics(

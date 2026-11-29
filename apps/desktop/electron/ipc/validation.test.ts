@@ -32,6 +32,31 @@ describe('IPC validation', () => {
     ).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
   });
 
+  it('accepts only a normalized in-project source path for source navigation', () => {
+    expect(
+      validateIpcPayload(IPC_CHANNELS.projectsRevealSourceFile, {
+        projectId: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
+        relativePath: 'src/app.component.ts',
+      }),
+    ).toMatchObject({ ok: true });
+    for (const relativePath of [
+      '../outside.ts',
+      '/outside.ts',
+      'C:/outside.ts',
+      'src\\\\outside.ts',
+      'src//outside.ts',
+      'src/./outside.ts',
+      'src/\\u0001outside.ts',
+    ]) {
+      expect(
+        validateIpcPayload(IPC_CHANNELS.projectsRevealSourceFile, {
+          projectId: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
+          relativePath,
+        }),
+      ).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    }
+  });
+
   it('rejects unexpected payloads and unapproved channel names', () => {
     expect(validateIpcPayload(IPC_CHANNELS.projectsList, { path: '/tmp' })).toMatchObject({
       ok: false,

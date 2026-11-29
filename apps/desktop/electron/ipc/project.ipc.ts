@@ -19,7 +19,11 @@ import {
   registerValidatedHandler,
   type IpcSenderGuard,
 } from './register-handler.js';
-import { projectIdPayloadSchema, selectionIdPayloadSchema } from './validation.js';
+import {
+  projectIdPayloadSchema,
+  revealSourceFilePayloadSchema,
+  selectionIdPayloadSchema,
+} from './validation.js';
 
 export function registerProjectIpc(
   ipcMain: Pick<IpcMain, 'handle'>,
@@ -102,6 +106,15 @@ export function registerProjectIpc(
     projectIdPayloadSchema,
     ({ id }) => safely('refresh project metadata', () => projects.refresh(id)),
     invalidPayloadAsResult<Project>(),
+  );
+  registerValidatedHandler(
+    ipcMain,
+    IPC_CHANNELS.projectsRevealSourceFile,
+    senderGuard,
+    revealSourceFilePayloadSchema,
+    ({ projectId, relativePath }) =>
+      safely('source-file navigation', () => projects.revealSourceFile(projectId, relativePath)),
+    invalidPayloadAsResult<{ readonly revealed: true }>(),
   );
 }
 

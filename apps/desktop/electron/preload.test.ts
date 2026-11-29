@@ -77,6 +77,7 @@ describe('secure preload bridge', () => {
       'list',
       'refresh',
       'remove',
+      'revealSourceFile',
       'setActive',
     ]);
     expect(Object.keys(api.analysis).sort()).toEqual(['cancel', 'onProgress', 'start']);
@@ -118,6 +119,12 @@ describe('secure preload bridge', () => {
       error: { code: 'NOT_IMPLEMENTED' },
     });
     await expect(
+      api.projects.revealSourceFile('a1b2c3d4-e5f6-47a8-9012-abcdef123456', 'src/index.ts'),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'NOT_IMPLEMENTED' },
+    });
+    await expect(
       api.analysis.start(
         'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
         '92370c1b-8755-4057-ae23-0d885ad4d94b',
@@ -137,6 +144,10 @@ describe('secure preload bridge', () => {
 
     expect(electronMocks.invoke).toHaveBeenCalledWith(IPC_CHANNELS.projectsSetActive, {
       id: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
+    });
+    expect(electronMocks.invoke).toHaveBeenCalledWith(IPC_CHANNELS.projectsRevealSourceFile, {
+      projectId: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
+      relativePath: 'src/index.ts',
     });
     expect(electronMocks.invoke).toHaveBeenCalledWith(IPC_CHANNELS.analysisStart, {
       projectId: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',

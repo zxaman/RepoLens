@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerIpcHandlers } from './ipc/register-ipc.js';
@@ -147,9 +147,13 @@ void app
     );
     const settingsRepository = new JsonSettingsRepository(join(userDataDirectory, 'settings.json'));
     const settingsService = new AppSettingsService(settingsRepository, projectRepository);
-    const projectService = new ProjectManagementService(projectRepository, settingsService, {
-      pickDirectory: pickProjectDirectory,
-    });
+    const projectService = new ProjectManagementService(
+      projectRepository,
+      settingsService,
+      { pickDirectory: pickProjectDirectory },
+      undefined,
+      { revealInFileManager: (absoluteFilePath) => shell.showItemInFolder(absoluteFilePath) },
+    );
     const scanHistoryRepository = new JsonScanHistoryRepository(
       join(userDataDirectory, 'scan-history.json'),
     );

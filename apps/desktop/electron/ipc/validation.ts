@@ -17,6 +17,25 @@ import { isAllowedIpcChannel, IPC_CHANNELS, type IpcChannel } from '../security/
 export const noPayloadIpcSchema = z.undefined();
 export const projectIdPayloadSchema = z.object({ id: z.uuid() }).strict();
 export const selectionIdPayloadSchema = z.object({ selectionId: z.uuid() }).strict();
+const safeProjectRelativePathSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine(
+    (path) =>
+      !path.startsWith('/') &&
+      !/^[A-Za-z]:/.test(path) &&
+      !path.includes('\\') &&
+      ![...path].some((character) => {
+        const codePoint = character.codePointAt(0) ?? 0;
+        return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
+      }) &&
+      !path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'),
+    'Expected a normalized project-relative path.',
+  );
+export const revealSourceFilePayloadSchema = z
+  .object({ projectId: z.uuid(), relativePath: safeProjectRelativePathSchema })
+  .strict();
 export const scanIdPayloadSchema = z.object({ scanId: z.uuid() }).strict();
 export const projectScanPayloadSchema = z
   .object({
@@ -60,6 +79,7 @@ const payloadSchemas: Record<IpcChannel, z.ZodType> = {
   [IPC_CHANNELS.projectsSetActive]: projectIdPayloadSchema,
   [IPC_CHANNELS.projectsRemove]: projectIdPayloadSchema,
   [IPC_CHANNELS.projectsRefresh]: projectIdPayloadSchema,
+  [IPC_CHANNELS.projectsRevealSourceFile]: revealSourceFilePayloadSchema,
   [IPC_CHANNELS.scansStart]: projectScanPayloadSchema,
   [IPC_CHANNELS.scansCancel]: scanIdPayloadSchema,
   [IPC_CHANNELS.scansGetHistory]: projectScanIdPayloadSchema,

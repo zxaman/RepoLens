@@ -70,6 +70,7 @@ function createTestBridge(
       },
       remove: () => notImplemented<{ readonly removed: true }>(),
       refresh: () => notImplemented<Project>(),
+      revealSourceFile: () => notImplemented<{ readonly revealed: true }>(),
     },
     scans: {
       start: () => notImplemented<ScanResult>(),
