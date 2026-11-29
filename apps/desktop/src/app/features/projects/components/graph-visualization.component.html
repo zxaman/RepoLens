@@ -122,11 +122,19 @@
   @if (largeGraphWarning(); as warning) {
     <p class="explorer-note large-graph-warning" role="status">{{ warning }}</p>
   }
+  @if (layoutMode() === 'architecture') {
+    <p class="explorer-note scope-note" role="status">
+      Complete Architecture is a force-directed node-link network: project, folder, file, and
+      supported symbol nodes and analyzer-backed relationships remain real graph records. Subdued
+      Contains links connect scanned-path clusters and can be toggled under Filters; clusters use
+      actual paths and relationships only.
+    </p>
+  }
   @if (layoutMode() === 'dependencies') {
     <p class="explorer-note scope-note" role="status">
       Detailed Dependency shows the validated file nodes and analyzer-emitted import edges only.
       Architecture nodes and all other relationships remain in the master graph; choose Complete
-      Architecture to restore the complete hierarchy.
+      Architecture to restore the complete dependency network.
     </p>
   }
   @if (completeGraphLoading()) {
@@ -283,8 +291,8 @@
       <fieldset>
         <legend>Visible relationship types</legend>
         <small class="filter-help">
-          Contains links are off by default because Architecture uses compound parents; enable
-          Contains here to draw the explicit structural relationships too.
+          Contains links are subdued and on by default to connect the validated path hierarchy in
+          the network. Toggle them off to focus on dependency and symbol relationships.
         </small>
         <div class="filter-options">
           @for (type of edgeTypes; track type) {
@@ -578,7 +586,7 @@
         #graphCanvas
         class="graph-canvas"
         role="img"
-        aria-label="Cytoscape project architecture graph. Nodes and directed relationships are interactive."
+        aria-label="Cytoscape complete project dependency network. Actual nodes and directed relationships are interactive."
         [attr.aria-hidden]="status() !== 'success'"
       ></div>
       @if (hoveredNode(); as node) {

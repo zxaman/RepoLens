@@ -99,7 +99,7 @@ function exportModel(): GraphExportModel {
 }
 
 describe('graph visualization integrity and exports', () => {
-  it('maps every validated graph identity once and uses only evidence-backed visual parents', () => {
+  it('maps the complete architecture as actual flat nodes and relationships, retaining path metadata', () => {
     const plan = prepareGraphLayout(nodes, edges, 'architecture');
     const bundle = createCytoscapeElements(nodes, edges, plan);
 
@@ -126,15 +126,27 @@ describe('graph visualization integrity and exports', () => {
     expect(folderElement?.data).toMatchObject({ type: 'folder', groupedCount: 4 });
     expect(folderElement?.data.parent).toBeUndefined();
     expect(folderElement?.data.label).toContain('4 items');
-    expect(componentElement?.data.parent).toBe(
-      bundle.nodeElementIdByGraphId.get('file:src/app.component.ts'),
+    expect(componentElement?.data.parent).toBeUndefined();
+    expect(
+      bundle.elements
+        .filter((element) => element.group === 'nodes')
+        .every((element) => element.data.parent === undefined),
+    ).toBe(true);
+
+    const hierarchyPlan = prepareGraphLayout(nodes, edges, 'hierarchical');
+    const hierarchyBundle = createCytoscapeElements(nodes, edges, hierarchyPlan);
+    const hierarchyComponent = hierarchyBundle.elements.find(
+      (element) => element.data.graphId === 'symbol:src/app.component.ts#class:AppComponent',
+    );
+    expect(hierarchyComponent?.data.parent).toBe(
+      hierarchyBundle.nodeElementIdByGraphId.get('file:src/app.component.ts'),
     );
     expect(nodes).toHaveLength(5);
     expect(edges).toHaveLength(5);
   });
 
-  it('keeps actual Cytoscape compound bounds around labels and separates sibling groups', () => {
-    const plan = prepareGraphLayout(nodes, edges, 'architecture');
+  it('keeps the optional Hierarchical view compound bounds around labels and separates siblings', () => {
+    const plan = prepareGraphLayout(nodes, edges, 'hierarchical');
     const bundle = createCytoscapeElements(nodes, edges, plan);
     const cy = cytoscape({
       headless: true,

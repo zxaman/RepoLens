@@ -26,6 +26,7 @@
             "index": "apps/desktop/src/index.html",
             "tsConfig": "apps/desktop/tsconfig.app.json",
             "inlineStyleLanguage": "scss",
+            "allowedCommonJsDependencies": ["cytoscape-fcose"],
             "assets": [
               {
                 "glob": "**/*",
