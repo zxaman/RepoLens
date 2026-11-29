@@ -3,9 +3,9 @@
     <div>
       <h5>Architecture Explorer</h5>
       <p>
-        {{ nodes().length }} nodes and {{ edges().length }} relationships loaded for this view. The
-        complete graph contains {{ summary().metrics.nodeCount }} nodes and
-        {{ summary().metrics.edgeCount }} relationships.
+        {{ visibleNodeCount() }} visible nodes and {{ visibleEdgeCount() }} visible relationships in
+        this view. The validated master graph contains {{ summary().metrics.nodeCount }} nodes and
+        {{ summary().metrics.edgeCount }} relationships across all layouts and focused views.
       </p>
     </div>
     <span class="explorer-status" [attr.data-status]="status()" role="status" aria-live="polite">
@@ -16,7 +16,7 @@
       } @else {
         @switch (status()) {
           @case ('loading') {
-            Loading graph neighborhood…
+            Loading the complete validated graph…
           }
           @case ('success') {
             Interactive graph ready
@@ -31,6 +31,116 @@
       }
     </span>
   </header>
+
+  <section class="graph-coverage" aria-label="Architecture graph coverage">
+    <span><strong>Analysis status:</strong> {{ summary().analysisStatus }}</span>
+    <span>
+      <strong>Analyzed files:</strong>
+      {{ analysis()?.filesAnalyzed ?? summary().metrics.analysisFilesAnalyzed }} /
+      {{ analysis()?.filesSelected ?? summary().metrics.analysisFilesAnalyzed }} selected
+    </span>
+    <span
+      ><strong>Analysis-skipped files:</strong>
+      {{ analysis()?.filesSkipped ?? 'Not reported' }}</span
+    >
+    <span>
+      <strong>Unresolved dependencies:</strong>
+      {{ summary().metrics.unresolvedDependencyCount }}
+    </span>
+    <span
+      ><strong>Analyzer diagnostics:</strong>
+      {{ analysis()?.diagnostics?.length ?? 'Not reported' }}</span
+    >
+    <span><strong>Scan-ignored files:</strong> {{ scan()?.ignoredFiles ?? 'Not reported' }}</span>
+    <span><strong>Unsupported element count:</strong> not reported separately by the analyzer</span>
+  </section>
+  @if (analysis(); as coverage) {
+    <details class="coverage-details">
+      <summary>
+        File coverage evidence · {{ coverage.filesAnalyzed }} analyzed ·
+        {{ coverage.filesSkipped }} skipped · {{ coverage.diagnostics.length }} diagnostics
+      </summary>
+      <p>
+        The analyzer retains analyzed paths and diagnostic evidence, not a separate complete
+        skipped-file list. Skipped-file paths below appear only where a diagnostic records a path;
+        unsupported element totals are not independently tracked.
+      </p>
+      <div class="coverage-detail-columns">
+        <section aria-label="Analyzed file paths">
+          <h6>Analyzed files ({{ coverage.filesAnalyzed }})</h6>
+          @if (analysisFilePaths().length > 0) {
+            <ul class="coverage-path-list">
+              @for (path of analysisFilePaths(); track path) {
+                <li>
+                  <code>{{ path }}</code>
+                </li>
+              }
+            </ul>
+            @if (coverage.analyzedFiles.length > analysisFilePaths().length) {
+              <small>
+                Showing the first {{ analysisFilePaths().length }} of
+                {{ coverage.analyzedFiles.length }} paths.
+              </small>
+            }
+          } @else {
+            <p>No analyzed file paths were retained.</p>
+          }
+        </section>
+        <section aria-label="Analyzer diagnostic evidence">
+          <h6>Diagnostics ({{ coverage.diagnostics.length }})</h6>
+          @if (analysisDiagnosticsToShow().length > 0) {
+            <ul class="coverage-diagnostics">
+              @for (diagnostic of analysisDiagnosticsToShow(); track $index) {
+                <li>
+                  <strong>{{ diagnostic.code }}</strong> · {{ diagnostic.severity }} ·
+                  {{ diagnostic.message }}
+                  @if (diagnostic.filePath) {
+                    <code>{{ diagnostic.filePath }}</code>
+                  }
+                </li>
+              }
+            </ul>
+            @if (coverage.diagnostics.length > analysisDiagnosticsToShow().length) {
+              <small>
+                Showing the first {{ analysisDiagnosticsToShow().length }} of
+                {{ coverage.diagnostics.length }} diagnostic records.
+              </small>
+            }
+          } @else {
+            <p>No analyzer diagnostics were retained.</p>
+          }
+        </section>
+      </div>
+    </details>
+  }
+  @if (summary().analysisStatus === 'partial' || (analysis()?.filesSkipped ?? 0) > 0) {
+    <p class="explorer-note partial-analysis-note" role="status">
+      This architecture is based on a partial analysis. Skipped or unreadable source files may not
+      contribute nodes or relationships; the explorer does not infer missing layers or connections.
+    </p>
+  }
+  @if (largeGraphWarning(); as warning) {
+    <p class="explorer-note large-graph-warning" role="status">{{ warning }}</p>
+  }
+  @if (completeGraphLoading()) {
+    <div class="graph-load-progress" role="status" aria-live="polite">
+      <strong>Loading the complete validated graph snapshot… {{ graphLoadPercent() }}%</strong>
+      <div
+        class="progress-track"
+        role="progressbar"
+        aria-label="Complete graph snapshot loading progress"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        [attr.aria-valuenow]="graphLoadPercent()"
+      >
+        <span [style.width.%]="graphLoadPercent()"></span>
+      </div>
+      <small>
+        {{ graphLoadProgress().nodesLoaded }} / {{ graphLoadProgress().nodesTotal }} nodes ·
+        {{ graphLoadProgress().edgesLoaded }} / {{ graphLoadProgress().edgesTotal }} relationships
+      </small>
+    </div>
+  }
 
   <form class="graph-search" (submit)="searchGraph($event)">
     <label>
@@ -55,8 +165,21 @@
       <button type="submit" class="button-primary" [disabled]="searchLoading()">
         {{ searchLoading() ? 'Searching…' : 'Search graph' }}
       </button>
+      <button
+        type="button"
+        class="button-secondary"
+        [disabled]="customSelectionIds().length === 0 || !masterGraphLoaded()"
+        (click)="showCustomGraph()"
+      >
+        Build custom graph · {{ customSelectionIds().length }} selected
+      </button>
+      @if (customSelectionIds().length > 0) {
+        <button type="button" class="button-link" (click)="clearCustomSelection()">
+          Clear custom selection
+        </button>
+      }
       <button type="button" class="button-secondary" (click)="returnToOverview()">
-        Project overview
+        Complete Architecture
       </button>
     </div>
   </form>
@@ -66,7 +189,8 @@
       <div>
         <h6>Node categories</h6>
         <p>
-          Counts come from the validated graph summary. Selecting a category loads its real nodes.
+          Counts come from the validated graph summary. Selecting a category focuses every matching
+          node in the complete snapshot without search paging.
         </p>
       </div>
       <label class="category-search">
@@ -86,7 +210,7 @@
           class="category-card"
           [class.active]="activeCategory() === entry.type"
           [attr.aria-pressed]="activeCategory() === entry.type"
-          [disabled]="entry.count === 0 || searchLoading()"
+          [disabled]="entry.count === 0 || searchLoading() || !masterGraphLoaded()"
           [attr.aria-label]="'Explore ' + nodeTypeLabel(entry.type) + ', ' + entry.count + ' nodes'"
           (click)="exploreCategory(entry.type)"
         >
@@ -103,7 +227,7 @@
         <button
           type="button"
           class="button-secondary"
-          [disabled]="nodeTypeCount(type) === 0 || searchLoading()"
+          [disabled]="nodeTypeCount(type) === 0 || searchLoading() || !masterGraphLoaded()"
           (click)="exploreCategory(type)"
         >
           {{ nodeTypeLabel(type) }} · {{ nodeTypeCount(type) }}
@@ -111,8 +235,22 @@
       }
     </div>
   </section>
+  @if (mode() === 'category' && activeCategory(); as category) {
+    <p class="explorer-note scope-note" role="status">
+      Category focus: all {{ nodeTypeLabel(category) }} nodes from the validated master snapshot are
+      included, with relationships whose endpoints are both in this category. Filters affect only
+      presentation; the complete graph is unchanged.
+    </p>
+  }
+  @if (mode() === 'flow') {
+    <p class="explorer-note scope-note" role="status">
+      Supported application-flow focus contains only nodes joined by analyzer-emitted imports,
+      exports, calls, API calls, or model-use relationships. No missing flow or architecture layers
+      are inferred; return to Complete Architecture to restore every graph record.
+    </p>
+  }
 
-  <details class="graph-filters">
+  <details #graphFilters class="graph-filters">
     <summary>
       Filters · {{ nodeTypeFilters().length }} node types ·
       {{ edgeTypeFilters().length }} relationship types
@@ -156,20 +294,14 @@
     <button type="button" class="button-link" (click)="resetFilters()">Show all types</button>
   </details>
 
-  @if (mode() === 'search' || mode() === 'category') {
+  @if (mode() === 'search') {
     <section class="graph-results" aria-label="Graph search results">
       <div class="section-heading results-heading">
         <div>
-          <h6>
-            @if (mode() === 'category' && activeCategory(); as category) {
-              {{ nodeTypeLabel(category) }} explorer
-            } @else {
-              Project-wide search results
-            }
-          </h6>
+          <h6>Project-wide search results</h6>
           <p>
-            Showing {{ searchLoaded() }} of {{ searchTotal() }} matching nodes. Select a row to
-            focus, highlight, and inspect that node.
+            Showing {{ searchLoaded() }} of {{ searchTotal() }} matching nodes. Select a result to
+            inspect it, or check nodes to assemble a custom graph from validated records.
           </p>
         </div>
         @if (canCollapse()) {
@@ -181,10 +313,10 @@
       @if (searchResults().length > 0) {
         <ul class="results-list" aria-label="Name, type, and project-relative file path">
           @for (node of searchResults(); track node.id) {
-            <li>
+            <li class="result-row">
               <button
                 type="button"
-                class="result-row"
+                class="result-detail"
                 [class.active]="selectedNode()?.id === node.id"
                 [attr.aria-pressed]="selectedNode()?.id === node.id"
                 (click)="selectSearchResult(node)"
@@ -193,6 +325,15 @@
                 <span class="result-type">{{ nodeTypeLabel(node.type) }}</span>
                 <code class="result-path">{{ pathForNode(node) || 'Project root' }}</code>
               </button>
+              <label class="custom-node-toggle">
+                <input
+                  type="checkbox"
+                  [checked]="isCustomNodeSelected(node.id)"
+                  [attr.aria-label]="'Include ' + displayName(node) + ' in custom graph'"
+                  (change)="toggleCustomNodeSelection(node.id, $any($event.target).checked)"
+                />
+                <span>Add</span>
+              </label>
             </li>
           }
         </ul>
@@ -214,6 +355,29 @@
         </button>
       }
     </section>
+  }
+  @if (mode() === 'custom') {
+    <section class="custom-graph-summary" aria-label="Custom graph scope">
+      <div>
+        <h6>Custom graph focus</h6>
+        <p>
+          {{ nodes().length }} selected validated nodes and {{ edges().length }} relationships whose
+          endpoints are both selected. All other master-graph records remain intact and can be
+          restored with Complete Architecture.
+        </p>
+      </div>
+      @if (canCollapse()) {
+        <button type="button" class="button-secondary" (click)="collapsePreviousView()">
+          Return to candidate search
+        </button>
+      }
+      <button type="button" class="button-secondary" (click)="clearCustomSelection()">
+        Clear custom selection
+      </button>
+    </section>
+  }
+  @if (customSelectionWarning()) {
+    <p class="explorer-note truncation-note" role="status">{{ customSelectionWarning() }}</p>
   }
 
   @if (mode() === 'neighborhood' && canCollapse()) {
@@ -269,27 +433,47 @@
   }
 
   <div class="explorer-toolbar" aria-label="Graph viewport and layout controls">
-    <div class="viewport-actions">
-      <button type="button" class="button-secondary" (click)="zoomBy(1.25)" aria-label="Zoom in">
-        +
-      </button>
-      <button type="button" class="button-secondary" (click)="zoomBy(0.8)" aria-label="Zoom out">
-        −
-      </button>
-      <button type="button" class="button-secondary" (click)="fitGraph()">Fit</button>
-      <button type="button" class="button-secondary" (click)="centerGraph()">Center</button>
-      <button type="button" class="button-secondary" (click)="resetView()">Reset view</button>
-    </div>
-    <label class="layout-control">
+    <label class="layout-control prominent-layout-control">
       Layout
       <select [value]="layoutMode()" (change)="setLayout($any($event.target).value)">
-        <option value="architecture">Architecture</option>
-        <option value="dependencies">Dependencies</option>
-        <option value="services">Services</option>
-        <option value="components">Components</option>
-        <option value="supported-flow">Supported import/export flow</option>
+        <option value="architecture">Complete Architecture</option>
+        <option value="hierarchical">Hierarchical</option>
+        <option value="dependencies">Dependency</option>
+        <option value="application-flow">Application Flow</option>
+        <option value="radial">Circular / Radial</option>
+        <option value="force">Force-Directed</option>
+        <option value="grid">Grid</option>
       </select>
     </label>
+    <button
+      type="button"
+      class="button-primary"
+      [disabled]="completeGraphLoading()"
+      (click)="returnToOverview()"
+    >
+      Complete Architecture
+    </button>
+    <button
+      type="button"
+      class="button-secondary"
+      [disabled]="!masterGraphLoaded() || completeGraphLoading()"
+      (click)="showApplicationFlow()"
+    >
+      Focus supported application flow
+    </button>
+    <div class="viewport-actions">
+      <button type="button" class="button-secondary" (click)="zoomBy(1.2)" aria-label="Zoom in">
+        +
+      </button>
+      <button type="button" class="button-secondary" (click)="zoomBy(0.82)" aria-label="Zoom out">
+        −
+      </button>
+      <button type="button" class="button-secondary" (click)="fitGraph()">Fit to screen</button>
+      <button type="button" class="button-secondary" (click)="centerGraph()">Center</button>
+      <button type="button" class="button-secondary" (click)="resetView()">Reset view</button>
+      <button type="button" class="button-secondary" (click)="resetLayout()">Reset layout</button>
+      <button type="button" class="button-secondary" (click)="refreshGraph()">Refresh graph</button>
+    </div>
     <label class="display-toggle">
       <input
         type="checkbox"
@@ -301,16 +485,81 @@
     <label class="display-toggle">
       <input
         type="checkbox"
+        [checked]="showEdgeLabels()"
+        (change)="setShowEdgeLabels($any($event.target).checked)"
+      />
+      Edge labels
+    </label>
+    <label class="display-toggle">
+      <input
+        type="checkbox"
         [checked]="neighborhoodOnly()"
         (change)="setNeighborhoodOnly($any($event.target).checked)"
       />
       Selected node and 1-hop neighbors
     </label>
-    <span
-      >Scroll to zoom · drag background to pan · drag nodes to reposition · double-click to
-      expand</span
-    >
+    <button type="button" class="button-secondary" (click)="toggleRelationshipFilters()">
+      Relationship filters
+    </button>
+    <button type="button" class="button-secondary" (click)="toggleFullscreen()">
+      {{ isFullscreen() ? 'Exit fullscreen' : 'Fullscreen' }}
+    </button>
+    <label class="layout-control export-scope-control">
+      Image export scope
+      <select [value]="exportScope()" (change)="setExportScope($any($event.target).value)">
+        <option value="complete">Complete architecture</option>
+        <option value="current">Current focused view</option>
+      </select>
+    </label>
+    <div class="export-actions">
+      <button
+        type="button"
+        class="button-secondary"
+        [disabled]="exporting()"
+        (click)="exportGraphSvg()"
+      >
+        SVG
+      </button>
+      <button
+        type="button"
+        class="button-secondary"
+        [disabled]="exporting()"
+        (click)="exportGraphPng()"
+      >
+        PNG
+      </button>
+      <button
+        type="button"
+        class="button-secondary"
+        [disabled]="exporting()"
+        title="Export the complete validated master graph as JSON"
+        (click)="exportGraphJson()"
+      >
+        Complete graph JSON
+      </button>
+      <small class="export-note">
+        JSON always exports the complete master graph. PNG is scaled to at most 4,096 px and 16 MP.
+      </small>
+    </div>
+    <span class="interaction-hint">
+      Scroll to zoom · drag to pan · drag nodes to reposition · double-click to expand
+    </span>
   </div>
+  @if (layoutProgress()) {
+    <div class="layout-progress" role="status">
+      <span>Preparing {{ layoutMode() }} layout…</span>
+      <button type="button" class="button-secondary" (click)="cancelLayout()">Cancel layout</button>
+    </div>
+  }
+  @if (layoutFallbackWarning()) {
+    <p class="explorer-note layout-warning" role="status">{{ layoutFallbackWarning() }}</p>
+  }
+  @if (viewportError()) {
+    <p class="explorer-error" role="alert">{{ viewportError() }}</p>
+  }
+  @if (exportError()) {
+    <p class="explorer-error" role="alert">{{ exportError() }}</p>
+  }
 
   <div class="explorer-main">
     <div class="graph-stage">
@@ -361,6 +610,13 @@
               No containment parent is present in the returned graph evidence.
             }
           </dd>
+          @if (groupedRecordCount(node) > 1) {
+            <dt>Evidence-based group</dt>
+            <dd>
+              {{ groupedRecordCount(node) }} actual graph records are visually grouped here. The
+              records remain individually selectable and inspectable.
+            </dd>
+          }
           @if (node.symbolKind) {
             <dt>Symbol kind</dt>
             <dd>{{ node.symbolKind }}</dd>
@@ -408,6 +664,21 @@
           }
         </div>
 
+        <div class="scope-actions" aria-label="Focus the selected graph scope">
+          <button type="button" class="button-secondary" (click)="showSelectedScope()">
+            Focus selected folder/module/element
+          </button>
+          <button type="button" class="button-secondary" (click)="showDirectDependencies()">
+            Direct dependencies
+          </button>
+          <button type="button" class="button-secondary" (click)="showReverseDependencies()">
+            Reverse dependencies
+          </button>
+          <button type="button" class="button-secondary" (click)="showConnectedElements()">
+            All connected elements
+          </button>
+        </div>
+
         <section class="inspector-relationships" aria-label="Direct graph relationships">
           <h6>Direct relationships</h6>
           @if (inspectorLoading()) {
@@ -450,7 +721,11 @@
             }
           }
           @if (inspectorRelationshipsTruncated()) {
-            <p class="inspector-note">Relationship details reached the graph query safety limit.</p>
+            <p class="inspector-note">
+              Showing {{ relationshipsForNode(node).length }} of
+              {{ inspectorRelationshipTotal() }} direct relationships in this inspector. No master
+              graph records were removed; use Complete graph JSON for the unbounded export.
+            </p>
           }
         </section>
 
@@ -583,11 +858,12 @@
     }
   </footer>
   <p class="explorer-footnote">
-    Views are bounded to {{ neighborhoodNodeLimit }} nodes per neighborhood,
-    {{ neighborhoodDepthLimit }}
-    hops, and 600 paged search results. Counts and explorers use analyzer-backed graph records only;
-    the current graph emits containment, resolved import, and export evidence. A zero-count reserved
-    category is not inferred from names. Calls, API routes, and ORM relationships are not
-    fabricated.
+    Complete Architecture initially loads every validated graph record. Focused neighborhoods are
+    bounded to {{ neighborhoodNodeLimit }} nodes and {{ neighborhoodDepthLimit }} hops; search is
+    capped at 600 results and custom graphs at 2,500 selected nodes. JSON export always includes the
+    complete master graph and is subject to the graph service's 25 MB safety limit. Counts and views
+    use analyzer-backed records only; detected containment, resolved imports, and exports are shown.
+    Calls, API routes, ORM relationships, applications, or layers are not fabricated when analyzer
+    evidence is absent.
   </p>
 </section>

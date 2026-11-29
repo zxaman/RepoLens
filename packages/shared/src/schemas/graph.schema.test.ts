@@ -6,6 +6,8 @@ import {
   graphNeighborhoodResultSchema,
   graphNodeQueryResultSchema,
   graphNodeQuerySchema,
+  graphSnapshotPageSchema,
+  graphSnapshotQuerySchema,
   graphNodeSchema,
   type GraphExport,
 } from './graph.schema.js';
@@ -180,6 +182,60 @@ describe('graph shared schemas', () => {
     ).toBe(false);
     expect(
       graphGenerationReportSchema.safeParse({ ...failure, nodesByType: { unknown: 0 } }).success,
+    ).toBe(false);
+  });
+
+  it('validates independent, complete-coverage snapshot pages for nodes and edges', () => {
+    const graph = makeExport();
+    const query = graphSnapshotQuerySchema.parse({
+      nodesOffset: 0,
+      edgesOffset: 0,
+      nodesLimit: 1,
+      edgesLimit: 2,
+    });
+    const firstPage = graphSnapshotPageSchema.parse({
+      projectId,
+      analysisId,
+      scanId,
+      analysisStatus: 'completed',
+      metrics: graph.metrics,
+      ...query,
+      nodes: graph.nodes.slice(0, 1),
+      edges: [],
+    });
+    const secondPage = graphSnapshotPageSchema.parse({
+      projectId,
+      analysisId,
+      scanId,
+      analysisStatus: 'completed',
+      metrics: graph.metrics,
+      ...query,
+      nodesOffset: 1,
+      nodes: graph.nodes.slice(1),
+      edges: [],
+    });
+
+    expect(firstPage.nodes).toHaveLength(1);
+    expect(secondPage.nodes).toHaveLength(1);
+    expect(
+      graphSnapshotPageSchema.safeParse({
+        projectId,
+        analysisId,
+        scanId,
+        analysisStatus: 'completed',
+        metrics: graph.metrics,
+        ...query,
+        nodes: [],
+        edges: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      graphSnapshotQuerySchema.safeParse({
+        nodesOffset: 0,
+        edgesOffset: 0,
+        nodesLimit: 5_001,
+        edgesLimit: 2,
+      }).success,
     ).toBe(false);
   });
 

@@ -10,6 +10,7 @@ import {
   graphNeighborhoodResultSchema,
   graphNodeQueryResultSchema,
   graphPathResultSchema,
+  graphSnapshotPageSchema,
   graphSummarySchema,
   graphTraversalResultSchema,
   appSettingsSchema,
@@ -27,6 +28,7 @@ import {
   type GraphNeighborhoodQuery,
   type GraphNodeQuery,
   type GraphPathQuery,
+  type GraphSnapshotQuery,
   type RepoLensAPI,
   type Result,
   type ScanConfig,
@@ -60,6 +62,7 @@ const scanHistoryItemNullableSchema = scanHistoryItemSchema.nullable();
 const graphGenerationReportResultSchema = graphGenerationReportSchema;
 const graphSummaryNullableSchema = graphSummarySchema.nullable();
 const graphNodeQueryResultNullableSchema = graphNodeQueryResultSchema.nullable();
+const graphSnapshotPageNullableSchema = graphSnapshotPageSchema.nullable();
 const graphNeighborhoodResultNullableSchema = graphNeighborhoodResultSchema.nullable();
 const graphTraversalResultNullableSchema = graphTraversalResultSchema.nullable();
 const graphPathResultNullableSchema = graphPathResultSchema.nullable();
@@ -241,6 +244,11 @@ export function createRepoLensAPI(invoker: IpcInvoker, eventSource?: IpcEventSou
         }),
       query: (projectId: string, query: GraphNodeQuery) =>
         invokeResult(invoker, IPC_CHANNELS.graphsQuery, graphNodeQueryResultNullableSchema, {
+          projectId,
+          query,
+        }),
+      snapshotPage: (projectId: string, query: GraphSnapshotQuery) =>
+        invokeResult(invoker, IPC_CHANNELS.graphsSnapshotPage, graphSnapshotPageNullableSchema, {
           projectId,
           query,
         }),

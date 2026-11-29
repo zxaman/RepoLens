@@ -57,6 +57,31 @@ describe('IPC validation', () => {
     }
   });
 
+  it('validates bounded complete-graph snapshot pages without accepting oversized pages', () => {
+    expect(
+      validateIpcPayload(IPC_CHANNELS.graphsSnapshotPage, {
+        projectId: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
+        query: { nodesOffset: 0, edgesOffset: 0 },
+      }),
+    ).toMatchObject({
+      ok: true,
+      data: {
+        query: {
+          nodesOffset: 0,
+          edgesOffset: 0,
+          nodesLimit: 2_000,
+          edgesLimit: 5_000,
+        },
+      },
+    });
+    expect(
+      validateIpcPayload(IPC_CHANNELS.graphsSnapshotPage, {
+        projectId: 'a1b2c3d4-e5f6-47a8-9012-abcdef123456',
+        query: { nodesOffset: 0, edgesOffset: 0, nodesLimit: 5_001 },
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  });
+
   it('rejects unexpected payloads and unapproved channel names', () => {
     expect(validateIpcPayload(IPC_CHANNELS.projectsList, { path: '/tmp' })).toMatchObject({
       ok: false,

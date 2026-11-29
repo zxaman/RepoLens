@@ -14,7 +14,10 @@ import cytoscape from 'cytoscape';
 import {
   GRAPH_MAX_NEIGHBORHOOD_DEPTH,
   GRAPH_MAX_NEIGHBORHOOD_NODES,
+  GRAPH_SNAPSHOT_EDGE_PAGE_SIZE,
+  GRAPH_SNAPSHOT_NODE_PAGE_SIZE,
   graphNodeQuerySchema,
+  type AnalysisResult,
   type GraphEdge,
   type GraphEdgeType,
   type GraphNeighborhoodQuery,
@@ -22,9 +25,14 @@ import {
   type GraphNode,
   type GraphNodeQuery,
   type GraphNodeType,
+  type GraphSnapshotPage,
   type GraphSummary,
+  type ScanResult,
 } from '@repolens/shared';
 import { GraphService } from '../services/graph.service';
+import { GRAPH_LAYOUT_MODES, prepareGraphLayout } from './graph-layout.service';
+import type { GraphLayoutMode, GraphLayoutPlan, GraphPoint } from './graph-layout.service';
+import { SettingsService } from '../../settings/settings.service';
 import { ProjectService, RendererServiceError } from '../services/project.service';
 
 export const GRAPH_NODE_TYPES: readonly GraphNodeType[] = [
@@ -51,27 +59,52 @@ export const GRAPH_EDGE_TYPES: readonly GraphEdgeType[] = [
   'uses-model',
 ];
 
-export const GRAPH_LAYOUTS = [
-  'architecture',
-  'dependencies',
-  'services',
-  'components',
-  'supported-flow',
-] as const;
+export const GRAPH_LAYOUTS = GRAPH_LAYOUT_MODES;
 
 const SEARCH_PAGE_SIZE = 100;
 const MAX_SEARCH_SCENE_NODES = 600;
+const MAX_CUSTOM_GRAPH_NODES = 2_500;
 const MAX_VIEW_HISTORY = 10;
-const INITIAL_NEIGHBORHOOD_LIMIT = 180;
+const MAX_INSPECTOR_RELATIONSHIPS = 500;
+const ANALYSIS_COVERAGE_PREVIEW_LIMIT = 100;
+const LAYOUT_TIMEOUT_MS = 15_000;
 const DEFAULT_NEIGHBORHOOD_DEPTH = 2;
 const SEARCH_DEBOUNCE_MS = 260;
 
+const APPLICATION_FLOW_EDGE_TYPES: readonly GraphEdgeType[] = [
+  'imports',
+  'exports',
+  'calls',
+  'api-call',
+  'uses-model',
+];
+
 export type CytoscapeFactory = (options: cytoscape.CytoscapeOptions) => cytoscape.Core;
 type ExplorerStatus = 'loading' | 'success' | 'empty' | 'error';
-type ExplorerMode = 'overview' | 'neighborhood' | 'search' | 'category';
+type ExplorerMode = 'overview' | 'neighborhood' | 'search' | 'category' | 'custom' | 'flow';
 type NeighborhoodDirection = NonNullable<GraphNeighborhoodQuery['direction']>;
-type GraphLayout = (typeof GRAPH_LAYOUTS)[number];
-type ResultMode = Extract<ExplorerMode, 'search' | 'category'>;
+type ResultMode = Extract<ExplorerMode, 'search'>;
+type FocusedGraphMode = Extract<ExplorerMode, 'category' | 'custom' | 'flow'>;
+type ExportScope = 'complete' | 'current';
+
+interface GraphLoadProgress {
+  readonly nodesLoaded: number;
+  readonly nodesTotal: number;
+  readonly edgesLoaded: number;
+  readonly edgesTotal: number;
+}
+
+export interface GraphExportModel {
+  readonly nodes: readonly GraphNode[];
+  readonly edges: readonly GraphEdge[];
+  readonly positions: ReadonlyMap<string, GraphPoint>;
+}
+
+export interface SvgGraphDocument {
+  readonly svg: string;
+  readonly width: number;
+  readonly height: number;
+}
 
 export const CYTOSCAPE_FACTORY = new InjectionToken<CytoscapeFactory>(
   'RepoLens Cytoscape factory',
@@ -121,6 +154,8 @@ interface RelationshipDetail {
 export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   readonly projectId = input.required<string>();
   readonly summary = input.required<GraphSummary>();
+  readonly analysis = input<AnalysisResult | null>(null);
+  readonly scan = input<ScanResult | null>(null);
 
   readonly nodeTypes = GRAPH_NODE_TYPES;
   readonly edgeTypes = GRAPH_EDGE_TYPES;
@@ -130,6 +165,27 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   readonly neighborhoodDepthLimit = GRAPH_MAX_NEIGHBORHOOD_DEPTH;
   readonly status = signal<ExplorerStatus>('loading');
   readonly mode = signal<ExplorerMode>('overview');
+  /** Immutable-in-practice master snapshot; focused views never replace these validated records. */
+  readonly masterNodes = signal<readonly GraphNode[]>([]);
+  readonly masterEdges = signal<readonly GraphEdge[]>([]);
+  readonly graphLoadProgress = signal<GraphLoadProgress>({
+    nodesLoaded: 0,
+    nodesTotal: 0,
+    edgesLoaded: 0,
+    edgesTotal: 0,
+  });
+  readonly completeGraphLoading = signal(false);
+  readonly masterGraphLoaded = signal(false);
+  readonly layoutProgress = signal(false);
+  readonly layoutFallbackWarning = signal('');
+  readonly exportError = signal('');
+  readonly viewportError = signal('');
+  readonly customSelectionWarning = signal('');
+  readonly customSelectionIds = signal<readonly string[]>([]);
+  readonly exporting = signal(false);
+  readonly exportScope = signal<ExportScope>('complete');
+  readonly showEdgeLabels = signal(false);
+  readonly isFullscreen = signal(false);
   readonly nodes = signal<readonly GraphNode[]>([]);
   readonly edges = signal<readonly GraphEdge[]>([]);
   readonly searchResults = signal<readonly GraphNode[]>([]);
@@ -154,7 +210,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   readonly neighborhoodEdgesTruncated = signal(false);
   readonly showAllLabels = signal(false);
   readonly neighborhoodOnly = signal(false);
-  readonly layoutMode = signal<GraphLayout>('architecture');
+  readonly layoutMode = signal<GraphLayoutMode>('architecture');
   readonly viewHistory = signal<readonly GraphViewSnapshot[]>([]);
   readonly canCollapse = computed(() => this.viewHistory().length > 0);
   readonly inspectorNodes = signal<readonly GraphNode[]>([]);
@@ -162,6 +218,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   readonly inspectorLoading = signal(false);
   readonly inspectorError = signal('');
   readonly inspectorRelationshipsTruncated = signal(false);
+  readonly inspectorRelationshipTotal = signal(0);
   readonly sourceFileLoading = signal(false);
   readonly sourceFileError = signal('');
   readonly nodeCategoryCounts = computed(() => {
@@ -182,47 +239,81 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     );
     return GRAPH_EDGE_TYPES.map((type) => ({ type, count: counts.get(type) ?? 0 }));
   });
+  private readonly visibleGraphNodeIds = computed(() => this.computeVisibleGraphNodeIds());
+  private readonly visibleGraphNodeCount = computed(() => this.visibleGraphNodeIds().size);
+  private readonly visibleGraphEdgeCount = computed(() => this.computeVisibleGraphEdgeCount());
 
   @ViewChild('graphCanvas', { static: true })
   private graphCanvas!: ElementRef<HTMLDivElement>;
 
+  @ViewChild('graphFilters')
+  private graphFilters?: ElementRef<HTMLDetailsElement>;
+
   private readonly graphService = inject(GraphService);
   private readonly projectService = inject(ProjectService);
+  private readonly settingsService = inject(SettingsService);
   private readonly cytoscapeFactory = inject(CYTOSCAPE_FACTORY);
   private readonly zone = inject(NgZone);
   private cy: cytoscape.Core | null = null;
+  private activeLayout: cytoscape.Layouts | null = null;
   private nodeElementIdByGraphId = new Map<string, string>();
   private edgeElementIdByGraphId = new Map<string, string>();
+  private groupedCountByNodeId = new Map<string, number>();
+  private masterNodeById = new Map<string, GraphNode>();
+  private masterIncidentEdges = new Map<string, GraphEdge[]>();
   private resizeObserver: ResizeObserver | null = null;
   private layoutTimer: number | null = null;
   private searchTimer: number | null = null;
   private destroyed = false;
   private searchRevision = 0;
   private neighborhoodRevision = 0;
+  private snapshotRevision = 0;
+  private layoutRevision = 0;
   private inspectionRevision = 0;
+  private labelZoomBand: 'low' | 'medium' | 'high' | null = null;
   private activeSearchQuery: GraphNodeQuery | null = null;
+  private readonly onFullscreenChange = (): void => {
+    const target = this.graphCanvas.nativeElement.closest('.graph-explorer');
+    this.zone.run(() =>
+      this.isFullscreen.set(target !== null && document.fullscreenElement === target),
+    );
+  };
 
   ngAfterViewInit(): void {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.cy?.resize());
       this.resizeObserver.observe(this.graphCanvas.nativeElement);
     }
-    void this.loadOverview();
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    void this.initializeExplorer();
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
     this.searchRevision += 1;
     this.neighborhoodRevision += 1;
+    this.snapshotRevision += 1;
+    this.layoutRevision += 1;
     this.inspectionRevision += 1;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.clearScheduledSearch();
     if (this.layoutTimer !== null) {
       window.clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
     }
     this.destroyCytoscape();
+  }
+
+  private async initializeExplorer(): Promise<void> {
+    try {
+      const settings = await this.settingsService.load();
+      this.layoutMode.set(settings.defaultGraphLayout);
+    } catch {
+      // The default architecture view remains available if local preferences cannot be read.
+    }
+    await this.loadOverview();
   }
 
   async loadOverview(): Promise<void> {
@@ -236,11 +327,11 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.searchResults.set([]);
     this.activeCategory.set(null);
     this.activeSearchQuery = null;
-    await this.loadNeighborhood(`project:${projectId}`, 'overview', {
-      depth: DEFAULT_NEIGHBORHOOD_DEPTH,
-      direction: 'both',
-      limit: INITIAL_NEIGHBORHOOD_LIMIT,
-    });
+    if (this.masterGraphLoaded()) {
+      this.restoreCompleteArchitecture();
+      return;
+    }
+    await this.loadCompleteGraph();
   }
 
   async returnToOverview(): Promise<void> {
@@ -248,7 +339,171 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.searchResults.set([]);
     this.activeCategory.set(null);
     this.activeSearchQuery = null;
+    if (this.masterGraphLoaded()) {
+      this.restoreCompleteArchitecture();
+      return;
+    }
     await this.loadOverview();
+  }
+
+  async refreshGraph(): Promise<void> {
+    await this.loadCompleteGraph();
+  }
+
+  private restoreCompleteArchitecture(): void {
+    this.mode.set('overview');
+    this.activeCategory.set(null);
+    this.activeSearchQuery = null;
+    this.searchHasMore.set(false);
+    this.searchLoaded.set(0);
+    this.searchTotal.set(0);
+    this.neighborhoodNodesTruncated.set(false);
+    this.neighborhoodEdgesTruncated.set(false);
+    this.replaceGraphData(
+      this.masterNodes(),
+      this.masterEdges(),
+      this.masterNodes().length > 0 ? 'success' : 'empty',
+    );
+  }
+
+  private async loadCompleteGraph(): Promise<void> {
+    this.clearScheduledSearch();
+    const projectId = this.projectId();
+    if (projectId.length === 0) {
+      this.setError('A project ID is required to load its architecture graph.');
+      return;
+    }
+
+    const revision = ++this.snapshotRevision;
+    const metrics = this.summary().metrics;
+    this.searchRevision += 1;
+    this.neighborhoodRevision += 1;
+    this.searchLoading.set(false);
+    this.neighborhoodLoading.set(false);
+    this.completeGraphLoading.set(true);
+    this.status.set('loading');
+    this.mode.set('overview');
+    this.queryError.set('');
+    this.graphLoadProgress.set({
+      nodesLoaded: 0,
+      nodesTotal: metrics.nodeCount,
+      edgesLoaded: 0,
+      edgesTotal: metrics.edgeCount,
+    });
+
+    const nodes: GraphNode[] = [];
+    const edges: GraphEdge[] = [];
+    const nodeIds = new Set<string>();
+    const edgeIds = new Set<string>();
+    let nodesOffset = 0;
+    let edgesOffset = 0;
+
+    try {
+      while (nodesOffset < metrics.nodeCount || edgesOffset < metrics.edgeCount) {
+        const page = await this.graphService.snapshotPage(projectId, {
+          nodesOffset,
+          edgesOffset,
+          nodesLimit: GRAPH_SNAPSHOT_NODE_PAGE_SIZE,
+          edgesLimit: GRAPH_SNAPSHOT_EDGE_PAGE_SIZE,
+        });
+        if (revision !== this.snapshotRevision || this.destroyed) {
+          return;
+        }
+        if (page === null) {
+          throw new Error(
+            'The validated graph snapshot is no longer available. Generate it again.',
+          );
+        }
+        this.validateSnapshotPage(page, nodesOffset, edgesOffset);
+        if (page.nodes.length === 0 && page.edges.length === 0) {
+          throw new Error('The graph snapshot stopped before all validated records were returned.');
+        }
+        for (const node of page.nodes) {
+          if (nodeIds.has(node.id)) {
+            throw new Error(`The complete graph snapshot repeated node ${node.id}.`);
+          }
+          nodeIds.add(node.id);
+          nodes.push(node);
+        }
+        for (const edge of page.edges) {
+          if (edgeIds.has(edge.id)) {
+            throw new Error(`The complete graph snapshot repeated relationship ${edge.id}.`);
+          }
+          edgeIds.add(edge.id);
+          edges.push(edge);
+        }
+        nodesOffset += page.nodes.length;
+        edgesOffset += page.edges.length;
+        this.graphLoadProgress.set({
+          nodesLoaded: nodesOffset,
+          nodesTotal: metrics.nodeCount,
+          edgesLoaded: edgesOffset,
+          edgesTotal: metrics.edgeCount,
+        });
+        await this.yieldToRenderer();
+      }
+
+      if (nodes.length !== metrics.nodeCount || edges.length !== metrics.edgeCount) {
+        throw new Error(
+          `The snapshot was incomplete: expected ${metrics.nodeCount} nodes and ${metrics.edgeCount} relationships, received ${nodes.length} and ${edges.length}.`,
+        );
+      }
+      this.validateGraphData(nodes, edges);
+      if (revision !== this.snapshotRevision || this.destroyed) {
+        return;
+      }
+      this.masterNodes.set(nodes);
+      this.masterEdges.set(edges);
+      this.indexMasterGraph(nodes, edges);
+      this.masterGraphLoaded.set(true);
+      this.viewHistory.set([]);
+      this.restoreCompleteArchitecture();
+    } catch (error) {
+      if (revision === this.snapshotRevision && !this.destroyed) {
+        this.queryError.set(
+          error instanceof Error ? error.message : 'RepoLens could not load the complete graph.',
+        );
+        this.status.set('error');
+        this.mode.set('overview');
+      }
+    } finally {
+      if (revision === this.snapshotRevision && !this.destroyed) {
+        this.completeGraphLoading.set(false);
+      }
+    }
+  }
+
+  private validateSnapshotPage(
+    page: GraphSnapshotPage,
+    nodesOffset: number,
+    edgesOffset: number,
+  ): void {
+    const summary = this.summary();
+    if (
+      page.projectId !== this.projectId() ||
+      page.analysisId !== summary.analysisId ||
+      page.scanId !== summary.scanId ||
+      page.analysisStatus !== summary.analysisStatus ||
+      page.nodesOffset !== nodesOffset ||
+      page.edgesOffset !== edgesOffset ||
+      page.nodesLimit !== GRAPH_SNAPSHOT_NODE_PAGE_SIZE ||
+      page.edgesLimit !== GRAPH_SNAPSHOT_EDGE_PAGE_SIZE ||
+      page.metrics.nodeCount !== summary.metrics.nodeCount ||
+      page.metrics.edgeCount !== summary.metrics.edgeCount ||
+      JSON.stringify(page.metrics) !== JSON.stringify(summary.metrics)
+    ) {
+      throw new Error('Graph snapshot pages did not match the active analysis and graph summary.');
+    }
+    if (
+      page.nodes.some((node) => node.projectId !== page.projectId) ||
+      page.edges.some((edge) => edge.projectId !== page.projectId)
+    ) {
+      throw new Error('The complete graph snapshot contains records from another project.');
+    }
+  }
+
+  private yieldToRenderer(): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, 0));
   }
 
   async retryLoad(): Promise<void> {
@@ -258,6 +513,10 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     }
     if (this.mode() === 'category' && this.activeCategory() !== null) {
       await this.exploreCategory(this.activeCategory()!);
+      return;
+    }
+    if (this.mode() === 'custom') {
+      this.showCustomGraph();
       return;
     }
     if (this.mode() === 'neighborhood' && this.selectedNode() !== null) {
@@ -299,7 +558,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   }
 
   async exploreCategory(type: GraphNodeType): Promise<void> {
-    if (this.nodeTypeCount(type) === 0) {
+    if (!this.masterGraphLoaded() || this.nodeTypeCount(type) === 0) {
       return;
     }
     if (!this.nodeTypeFilters().includes(type)) {
@@ -307,11 +566,121 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
         GRAPH_NODE_TYPES.filter((item) => item === type || current.includes(item)),
       );
     }
-    await this.loadResultQuery(
-      { types: [type], limit: SEARCH_PAGE_SIZE, offset: 0 },
-      'category',
-      type,
+    const nodes = this.masterNodes().filter((node) => node.type === type);
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    const edges = this.masterEdges().filter(
+      (edge) => nodeIds.has(edge.sourceId) && nodeIds.has(edge.targetId),
     );
+    this.showMasterGraphScope('category', nodes, edges, type);
+  }
+
+  isCustomNodeSelected(graphId: string): boolean {
+    return this.customSelectionIds().includes(graphId);
+  }
+
+  toggleCustomNodeSelection(graphId: string, checked: boolean): void {
+    this.customSelectionWarning.set('');
+    if (!this.masterGraphLoaded() || !this.masterNodeById.has(graphId)) {
+      return;
+    }
+    const current = this.customSelectionIds();
+    if (checked && !current.includes(graphId)) {
+      if (current.length >= MAX_CUSTOM_GRAPH_NODES) {
+        this.customSelectionWarning.set(
+          `Custom graphs are limited to ${MAX_CUSTOM_GRAPH_NODES.toLocaleString()} selected nodes for renderer responsiveness. The complete graph remains available.`,
+        );
+        return;
+      }
+      this.customSelectionIds.set([...current, graphId]);
+      return;
+    }
+    if (!checked) {
+      this.customSelectionIds.set(current.filter((id) => id !== graphId));
+    }
+  }
+
+  clearCustomSelection(): void {
+    this.customSelectionIds.set([]);
+    this.customSelectionWarning.set('');
+  }
+
+  showCustomGraph(): void {
+    if (!this.masterGraphLoaded()) {
+      return;
+    }
+    const requestedIds = new Set(this.customSelectionIds());
+    const nodes = this.masterNodes().filter((node) => requestedIds.has(node.id));
+    if (nodes.length === 0) {
+      this.customSelectionWarning.set('Choose at least one validated graph node first.');
+      return;
+    }
+    const includedIds = new Set(nodes.map((node) => node.id));
+    if (includedIds.size !== requestedIds.size) {
+      this.customSelectionIds.set([...includedIds]);
+    }
+    const edges = this.masterEdges().filter(
+      (edge) => includedIds.has(edge.sourceId) && includedIds.has(edge.targetId),
+    );
+    this.customSelectionWarning.set('');
+    this.showMasterGraphScope('custom', nodes, edges);
+  }
+
+  showApplicationFlow(): void {
+    if (!this.masterGraphLoaded()) {
+      return;
+    }
+    const flowEdges = this.masterEdges().filter((edge) =>
+      APPLICATION_FLOW_EDGE_TYPES.includes(edge.type),
+    );
+    if (flowEdges.length === 0) {
+      this.layoutFallbackWarning.set(
+        'No supported flow relationships were emitted by the analyzer. The complete graph remains visible; no flow edges or application layers were inferred.',
+      );
+      return;
+    }
+    const nodeIds = new Set(flowEdges.flatMap((edge) => [edge.sourceId, edge.targetId]));
+    const nodes = this.masterNodes().filter((node) => nodeIds.has(node.id));
+    const edges = flowEdges.filter(
+      (edge) => nodeIds.has(edge.sourceId) && nodeIds.has(edge.targetId),
+    );
+    this.layoutFallbackWarning.set('');
+    this.showMasterGraphScope('flow', nodes, edges);
+  }
+
+  private showMasterGraphScope(
+    mode: FocusedGraphMode,
+    nodes: readonly GraphNode[],
+    edges: readonly GraphEdge[],
+    category: GraphNodeType | null = null,
+  ): void {
+    if (!this.masterGraphLoaded()) {
+      return;
+    }
+    const snapshot = this.captureView();
+    const selectedNodeId = this.selectedNode()?.id ?? null;
+    const selectedEdgeId = this.selectedEdge()?.id ?? null;
+    this.clearScheduledSearch();
+    this.searchRevision += 1;
+    this.neighborhoodRevision += 1;
+    this.searchLoading.set(false);
+    this.neighborhoodLoading.set(false);
+    this.queryError.set('');
+    this.mode.set(mode);
+    this.activeCategory.set(category);
+    this.activeSearchQuery = null;
+    this.searchResults.set([]);
+    this.searchTotal.set(0);
+    this.searchLoaded.set(0);
+    this.searchHasMore.set(false);
+    this.neighborhoodNodesTruncated.set(false);
+    this.neighborhoodEdgesTruncated.set(false);
+    this.replaceGraphData(nodes, edges, nodes.length > 0 ? 'success' : 'empty');
+    if (selectedNodeId !== null && nodes.some((node) => node.id === selectedNodeId)) {
+      this.selectNodeById(selectedNodeId);
+    } else if (selectedEdgeId !== null && edges.some((edge) => edge.id === selectedEdgeId)) {
+      this.selectEdgeById(selectedEdgeId);
+    }
+    this.pushViewSnapshot(snapshot);
   }
 
   async loadMoreSearchResults(): Promise<void> {
@@ -392,18 +761,236 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (selected === null) {
       return;
     }
-    const snapshot = this.captureView();
-    const edgeTypes = this.edgeTypeFilters();
-    const query: Omit<GraphNeighborhoodQuery, 'nodeId'> = {
-      direction: this.neighborhoodDirection(),
-      depth: this.neighborhoodDepth(),
-      limit: GRAPH_MAX_NEIGHBORHOOD_NODES,
-      ...(edgeTypes.length === GRAPH_EDGE_TYPES.length ? {} : { edgeTypes: [...edgeTypes] }),
-    };
-    await this.loadNeighborhood(selected.id, 'neighborhood', query);
-    if (this.mode() === 'neighborhood' && this.selectedNode()?.id === selected.id) {
-      this.pushViewSnapshot(snapshot);
+    if (!this.masterGraphLoaded()) {
+      const snapshot = this.captureView();
+      await this.loadNeighborhood(selected.id, 'neighborhood', {
+        direction: this.neighborhoodDirection(),
+        depth: this.neighborhoodDepth(),
+        limit: GRAPH_MAX_NEIGHBORHOOD_NODES,
+        ...(this.edgeTypeFilters().length === GRAPH_EDGE_TYPES.length
+          ? {}
+          : { edgeTypes: [...this.edgeTypeFilters()] }),
+      });
+      if (this.mode() === 'neighborhood' && this.selectedNode()?.id === selected.id) {
+        this.pushViewSnapshot(snapshot);
+      }
+      return;
     }
+    this.showLocalNeighborhood(
+      selected.id,
+      this.buildLocalNeighborhood(
+        selected.id,
+        this.neighborhoodDirection(),
+        this.neighborhoodDepth(),
+        this.edgeTypeFilters(),
+      ),
+    );
+  }
+
+  showDirectDependencies(): void {
+    const selected = this.selectedNode();
+    if (selected !== null) {
+      this.showLocalNeighborhood(
+        selected.id,
+        this.buildLocalNeighborhood(selected.id, 'outgoing', 1, ['imports']),
+      );
+    }
+  }
+
+  showReverseDependencies(): void {
+    const selected = this.selectedNode();
+    if (selected !== null) {
+      this.showLocalNeighborhood(
+        selected.id,
+        this.buildLocalNeighborhood(selected.id, 'incoming', 1, ['imports']),
+      );
+    }
+  }
+
+  showConnectedElements(): void {
+    const selected = this.selectedNode();
+    if (selected !== null) {
+      this.showLocalNeighborhood(
+        selected.id,
+        this.buildLocalNeighborhood(selected.id, 'both', 1, GRAPH_EDGE_TYPES),
+      );
+    }
+  }
+
+  showSelectedScope(): void {
+    const selected = this.selectedNode();
+    if (selected === null || !this.masterGraphLoaded()) {
+      return;
+    }
+    if (selected.type === 'project') {
+      void this.returnToOverview();
+      return;
+    }
+    const grouping = prepareGraphLayout(this.masterNodes(), this.masterEdges(), 'architecture');
+    const children = new Map<string, string[]>();
+    for (const [childId, parentId] of grouping.parentByNodeId) {
+      const descendants = children.get(parentId) ?? [];
+      descendants.push(childId);
+      children.set(parentId, descendants);
+    }
+    const selectedIds = new Set<string>([selected.id]);
+    const queue = [selected.id];
+    let index = 0;
+    let nodesTruncated = false;
+    while (index < queue.length) {
+      const currentId = queue[index++];
+      if (currentId === undefined) {
+        continue;
+      }
+      for (const childId of children.get(currentId) ?? []) {
+        if (selectedIds.has(childId)) {
+          continue;
+        }
+        if (selectedIds.size >= GRAPH_MAX_NEIGHBORHOOD_NODES) {
+          nodesTruncated = true;
+          continue;
+        }
+        selectedIds.add(childId);
+        queue.push(childId);
+      }
+    }
+    if (selectedIds.size === 1) {
+      this.showConnectedElements();
+      return;
+    }
+    const nodes = this.masterNodes().filter((node) => selectedIds.has(node.id));
+    const edges = this.masterEdges().filter(
+      (edge) => selectedIds.has(edge.sourceId) && selectedIds.has(edge.targetId),
+    );
+    this.showLocalNeighborhood(selected.id, {
+      nodes,
+      edges,
+      nodesTruncated,
+      edgesTruncated: false,
+    });
+  }
+
+  private showLocalNeighborhood(
+    anchorNodeId: string,
+    view: {
+      readonly nodes: readonly GraphNode[];
+      readonly edges: readonly GraphEdge[];
+      readonly nodesTruncated: boolean;
+      readonly edgesTruncated: boolean;
+    },
+  ): void {
+    if (!this.masterGraphLoaded()) {
+      return;
+    }
+    const snapshot = this.captureView();
+    this.mode.set('neighborhood');
+    this.searchResults.set([]);
+    this.activeCategory.set(null);
+    this.activeSearchQuery = null;
+    this.searchHasMore.set(false);
+    this.searchLoaded.set(0);
+    this.searchTotal.set(0);
+    this.neighborhoodNodesTruncated.set(view.nodesTruncated);
+    this.neighborhoodEdgesTruncated.set(view.edgesTruncated);
+    this.replaceGraphData(view.nodes, view.edges, view.nodes.length > 0 ? 'success' : 'empty');
+    if (view.nodes.some((node) => node.id === anchorNodeId)) {
+      this.selectNodeById(anchorNodeId);
+      this.focusNode(anchorNodeId);
+    }
+    this.pushViewSnapshot(snapshot);
+  }
+
+  private buildLocalNeighborhood(
+    anchorNodeId: string,
+    direction: NeighborhoodDirection,
+    depth: number,
+    edgeTypes: readonly GraphEdgeType[],
+  ): {
+    readonly nodes: readonly GraphNode[];
+    readonly edges: readonly GraphEdge[];
+    readonly nodesTruncated: boolean;
+    readonly edgesTruncated: boolean;
+  } {
+    const anchor = this.masterNodeById.get(anchorNodeId);
+    if (anchor === undefined) {
+      return { nodes: [], edges: [], nodesTruncated: false, edgesTruncated: false };
+    }
+    const edgeTypeFilter = new Set(edgeTypes);
+    const selectedIds = new Set<string>([anchorNodeId]);
+    const queue: Array<{ readonly nodeId: string; readonly depth: number }> = [
+      { nodeId: anchorNodeId, depth: 0 },
+    ];
+    let queueIndex = 0;
+    let nodesTruncated = false;
+    while (queueIndex < queue.length) {
+      const current = queue[queueIndex++];
+      if (current === undefined || current.depth >= depth) {
+        continue;
+      }
+      for (const edge of this.masterIncidentEdges.get(current.nodeId) ?? []) {
+        if (!edgeTypeFilter.has(edge.type)) {
+          continue;
+        }
+        const followsSource =
+          (direction === 'both' || direction === 'outgoing') && edge.sourceId === current.nodeId;
+        const followsTarget =
+          (direction === 'both' || direction === 'incoming') && edge.targetId === current.nodeId;
+        const neighborId = followsSource ? edge.targetId : followsTarget ? edge.sourceId : null;
+        if (neighborId === null || selectedIds.has(neighborId)) {
+          continue;
+        }
+        if (selectedIds.size >= GRAPH_MAX_NEIGHBORHOOD_NODES) {
+          nodesTruncated = true;
+          continue;
+        }
+        selectedIds.add(neighborId);
+        queue.push({ nodeId: neighborId, depth: current.depth + 1 });
+      }
+    }
+
+    const edgesById = new Map<string, GraphEdge>();
+    let edgesTruncated = false;
+    for (const nodeId of selectedIds) {
+      for (const edge of this.masterIncidentEdges.get(nodeId) ?? []) {
+        if (
+          !edgeTypeFilter.has(edge.type) ||
+          !selectedIds.has(edge.sourceId) ||
+          !selectedIds.has(edge.targetId) ||
+          edgesById.has(edge.id)
+        ) {
+          continue;
+        }
+        if (edgesById.size >= 2_000) {
+          edgesTruncated = true;
+          continue;
+        }
+        edgesById.set(edge.id, edge);
+      }
+    }
+    return {
+      nodes: [...selectedIds]
+        .map((id) => this.masterNodeById.get(id))
+        .filter((node): node is GraphNode => node !== undefined),
+      edges: [...edgesById.values()],
+      nodesTruncated,
+      edgesTruncated,
+    };
+  }
+
+  private indexMasterGraph(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): void {
+    this.masterNodeById = new Map(nodes.map((node) => [node.id, node]));
+    const incident = new Map<string, GraphEdge[]>();
+    for (const edge of edges) {
+      const sourceEdges = incident.get(edge.sourceId) ?? [];
+      sourceEdges.push(edge);
+      incident.set(edge.sourceId, sourceEdges);
+      if (edge.targetId !== edge.sourceId) {
+        const targetEdges = incident.get(edge.targetId) ?? [];
+        targetEdges.push(edge);
+        incident.set(edge.targetId, targetEdges);
+      }
+    }
+    this.masterIncidentEdges = incident;
   }
 
   async navigateToSourceFile(node: GraphNode): Promise<void> {
@@ -416,6 +1003,18 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (this.nodes().some((candidate) => candidate.id === fileNodeId)) {
       this.selectNodeById(fileNodeId);
       this.focusNode(fileNodeId);
+      return;
+    }
+    if (this.masterNodeById.has(fileNodeId) && this.masterGraphLoaded()) {
+      this.showLocalNeighborhood(
+        fileNodeId,
+        this.buildLocalNeighborhood(
+          fileNodeId,
+          'both',
+          DEFAULT_NEIGHBORHOOD_DEPTH,
+          GRAPH_EDGE_TYPES,
+        ),
+      );
       return;
     }
 
@@ -460,13 +1059,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       return GRAPH_NODE_TYPES.filter((nodeType) => selected.has(nodeType));
     });
     this.applyFilters();
-    const activeCategory = this.activeCategory();
-    if (
-      this.mode() === 'search' ||
-      (this.mode() === 'category' &&
-        activeCategory !== null &&
-        !this.nodeTypeFilters().includes(activeCategory))
-    ) {
+    if (this.mode() === 'search') {
       void this.searchGraph();
     }
   }
@@ -498,6 +1091,14 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   edgeTypeCount(type: GraphEdgeType): number {
     return this.summary().metrics.edgesByType.find((entry) => entry.type === type)?.count ?? 0;
+  }
+
+  analysisFilePaths(): readonly string[] {
+    return this.analysis()?.analyzedFiles.slice(0, ANALYSIS_COVERAGE_PREVIEW_LIMIT) ?? [];
+  }
+
+  analysisDiagnosticsToShow(): AnalysisResult['diagnostics'] {
+    return this.analysis()?.diagnostics.slice(0, ANALYSIS_COVERAGE_PREVIEW_LIMIT) ?? [];
   }
 
   resetFilters(): void {
@@ -537,6 +1138,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.inspectorRelationshipsTruncated.set(false);
     this.inspectorNodes.set(this.nodes());
     this.inspectorEdges.set(this.edges().filter((candidate) => candidate.id === graphId));
+    this.inspectorRelationshipTotal.set(1);
     this.selectedEdge.set(edge);
     this.selectedNode.set(null);
     this.sourceFileError.set('');
@@ -550,6 +1152,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.inspectorNodes.set([]);
     this.inspectorEdges.set([]);
     this.inspectorRelationshipsTruncated.set(false);
+    this.inspectorRelationshipTotal.set(0);
     this.selectedNode.set(null);
     this.selectedEdge.set(null);
     this.hoveredNode.set(null);
@@ -576,6 +1179,83 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  visibleNodeCount(): number {
+    return this.visibleGraphNodeCount();
+  }
+
+  visibleEdgeCount(): number {
+    return this.visibleGraphEdgeCount();
+  }
+
+  private computeVisibleGraphNodeIds(): ReadonlySet<string> {
+    const visibleIds = new Set(
+      this.nodes()
+        .filter((node) => this.nodeTypeFilters().includes(node.type))
+        .map((node) => node.id),
+    );
+    if (!this.neighborhoodOnly()) {
+      return visibleIds;
+    }
+
+    const selectedNode = this.selectedNode();
+    const selectedEdge = this.selectedEdge();
+    if (selectedNode !== null) {
+      const neighborhoodIds = new Set<string>([selectedNode.id]);
+      for (const edge of this.edges()) {
+        if (edge.sourceId === selectedNode.id) {
+          neighborhoodIds.add(edge.targetId);
+        } else if (edge.targetId === selectedNode.id) {
+          neighborhoodIds.add(edge.sourceId);
+        }
+      }
+      return new Set([...visibleIds].filter((id) => neighborhoodIds.has(id)));
+    }
+    if (selectedEdge !== null) {
+      return new Set(
+        [selectedEdge.sourceId, selectedEdge.targetId].filter((id) => visibleIds.has(id)),
+      );
+    }
+    return visibleIds;
+  }
+
+  private computeVisibleGraphEdgeCount(): number {
+    const visibleNodeIds = this.visibleGraphNodeIds();
+    const visibleEdgeTypes = new Set(this.edgeTypeFilters());
+    const selectedNodeId = this.neighborhoodOnly() ? this.selectedNode()?.id : undefined;
+    const selectedEdgeId =
+      this.neighborhoodOnly() && selectedNodeId === undefined ? this.selectedEdge()?.id : undefined;
+    return this.edges().filter(
+      (edge) =>
+        visibleEdgeTypes.has(edge.type) &&
+        visibleNodeIds.has(edge.sourceId) &&
+        visibleNodeIds.has(edge.targetId) &&
+        (selectedNodeId === undefined ||
+          edge.sourceId === selectedNodeId ||
+          edge.targetId === selectedNodeId) &&
+        (selectedEdgeId === undefined || edge.id === selectedEdgeId),
+    ).length;
+  }
+
+  graphLoadPercent(): number {
+    const progress = this.graphLoadProgress();
+    const total = progress.nodesTotal + progress.edgesTotal;
+    return total === 0
+      ? 100
+      : Math.floor(((progress.nodesLoaded + progress.edgesLoaded) / total) * 100);
+  }
+
+  largeGraphWarning(): string {
+    const { nodeCount, edgeCount } = this.summary().metrics;
+    if (nodeCount < 2_500 && edgeCount < 10_000) {
+      return '';
+    }
+    const renderingNote =
+      nodeCount > 8_000
+        ? 'Force and dependency layouts use deterministic evidence-based positions at this size.'
+        : 'Force and dependency layouts fall back to deterministic positions above 2,500 nodes.';
+    return `Large graph: ${nodeCount.toLocaleString()} nodes and ${edgeCount.toLocaleString()} relationships are retained. Rendering and export can take longer in the desktop renderer. ${renderingNote} Use filters or focused scopes only for presentation; the complete graph remains available.`;
+  }
+
   centerGraph(): void {
     const visible = this.visibleElements();
     if (visible !== null && visible.length > 0) {
@@ -593,6 +1273,17 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     cy.center(visible);
   }
 
+  resetLayout(): void {
+    this.scheduleLayout(true);
+  }
+
+  toggleRelationshipFilters(): void {
+    const filters = this.graphFilters?.nativeElement;
+    if (filters !== undefined) {
+      filters.open = !filters.open;
+    }
+  }
+
   zoomBy(factor: number): void {
     const cy = this.cy;
     if (cy === null) {
@@ -603,15 +1294,221 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   }
 
   setLayout(value: string): void {
-    if (GRAPH_LAYOUTS.some((layout) => layout === value)) {
-      this.layoutMode.set(value as GraphLayout);
-      this.scheduleLayout(true);
+    if (!GRAPH_LAYOUTS.some((layout) => layout === value)) {
+      return;
     }
+    const layout = value as GraphLayoutMode;
+    this.layoutMode.set(layout);
+    this.scheduleLayout(true);
+    void this.settingsService
+      .update({ ...this.settingsService.settings(), defaultGraphLayout: layout })
+      .catch(() => undefined);
   }
 
   setShowAllLabels(checked: boolean): void {
     this.showAllLabels.set(checked);
     this.cy?.nodes().toggleClass('show-all-labels', checked);
+    this.labelZoomBand = null;
+    if (this.cy !== null) {
+      this.updateZoomAwareLabels(this.cy);
+    }
+  }
+
+  setShowEdgeLabels(checked: boolean): void {
+    this.showEdgeLabels.set(checked);
+    this.cy?.edges().toggleClass('show-edge-labels', checked);
+  }
+
+  setExportScope(scope: string): void {
+    if (scope === 'complete' || scope === 'current') {
+      this.exportScope.set(scope);
+    }
+  }
+
+  async toggleFullscreen(): Promise<void> {
+    const target = this.graphCanvas.nativeElement.closest<HTMLElement>('.graph-explorer');
+    if (target === null) {
+      return;
+    }
+    this.viewportError.set('');
+    try {
+      if (document.fullscreenElement === target) {
+        await document.exitFullscreen();
+      } else {
+        await target.requestFullscreen();
+      }
+      this.cy?.resize();
+      this.fitGraph();
+    } catch {
+      this.viewportError.set('Fullscreen mode is unavailable in this environment.');
+    }
+  }
+
+  async exportGraphSvg(): Promise<void> {
+    this.exporting.set(true);
+    this.exportError.set('');
+    try {
+      const document = createGraphSvgDocument(
+        this.buildExportModel(),
+        this.showAllLabels(),
+        this.showEdgeLabels(),
+      );
+      this.downloadBlob(
+        new Blob([document.svg], { type: 'image/svg+xml;charset=utf-8' }),
+        this.exportFileName('svg'),
+      );
+    } catch (error) {
+      this.exportError.set(
+        error instanceof Error ? error.message : 'RepoLens could not export this graph as SVG.',
+      );
+    } finally {
+      this.exporting.set(false);
+    }
+  }
+
+  async exportGraphPng(): Promise<void> {
+    this.exporting.set(true);
+    this.exportError.set('');
+    let objectUrl: string | null = null;
+    try {
+      const document = createGraphSvgDocument(
+        this.buildExportModel(),
+        this.showAllLabels(),
+        this.showEdgeLabels(),
+      );
+      objectUrl = URL.createObjectURL(
+        new Blob([document.svg], { type: 'image/svg+xml;charset=utf-8' }),
+      );
+      const image = new Image();
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error('The graph SVG could not be rasterized for PNG.'));
+        image.src = objectUrl!;
+      });
+      const maxDimension = 4_096;
+      const pixelBudget = 16_000_000;
+      let scale = Math.min(2, maxDimension / Math.max(document.width, document.height));
+      scale = Math.min(scale, Math.sqrt(pixelBudget / (document.width * document.height)));
+      if (!Number.isFinite(scale) || scale <= 0) {
+        throw new Error('The complete graph dimensions exceed safe PNG export bounds.');
+      }
+      const canvas = window.document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(document.width * scale));
+      canvas.height = Math.max(1, Math.floor(document.height * scale));
+      const context = canvas.getContext('2d');
+      if (context === null) {
+        throw new Error('The graph export canvas is unavailable.');
+      }
+      context.fillStyle = themeColor('--rl-background', '#111827');
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob === null) {
+            reject(new Error('The browser could not encode the graph PNG.'));
+          } else {
+            resolve(blob);
+          }
+        }, 'image/png');
+      });
+      this.downloadBlob(png, this.exportFileName('png'));
+    } catch (error) {
+      this.exportError.set(
+        error instanceof Error ? error.message : 'RepoLens could not export this graph as PNG.',
+      );
+    } finally {
+      if (objectUrl !== null) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      this.exporting.set(false);
+    }
+  }
+
+  async exportGraphJson(): Promise<void> {
+    this.exporting.set(true);
+    this.exportError.set('');
+    try {
+      const json = await this.graphService.exportJson(this.projectId());
+      if (json === null) {
+        throw new Error('The complete graph JSON is no longer available in memory.');
+      }
+      this.downloadBlob(
+        new Blob([json], { type: 'application/json;charset=utf-8' }),
+        this.exportFileName('json'),
+      );
+    } catch (error) {
+      this.exportError.set(
+        error instanceof Error
+          ? error.message
+          : 'RepoLens could not export the complete graph JSON.',
+      );
+    } finally {
+      this.exporting.set(false);
+    }
+  }
+
+  private buildExportModel(): GraphExportModel {
+    if (this.exportScope() === 'current') {
+      const cy = this.cy;
+      if (cy === null) {
+        throw new Error('There is no focused graph view to export.');
+      }
+      const visibleNodeIds = new Set<string>();
+      const positions = new Map<string, GraphPoint>();
+      cy.nodes(':visible').forEach((element) => {
+        const graphId = element.data('graphId');
+        if (typeof graphId === 'string') {
+          visibleNodeIds.add(graphId);
+          positions.set(graphId, element.position());
+        }
+      });
+      const visibleEdgeIds = new Set(
+        cy.edges(':visible').map((element) => element.data('graphId') as string),
+      );
+      const nodes = this.nodes().filter((node) => visibleNodeIds.has(node.id));
+      const edges = this.edges().filter((edge) => visibleEdgeIds.has(edge.id));
+      return { nodes, edges, positions };
+    }
+
+    if (!this.masterGraphLoaded()) {
+      throw new Error('Wait for the complete validated graph snapshot to finish loading.');
+    }
+    const nodes = this.masterNodes();
+    const edges = this.masterEdges();
+    const positions = new Map<string, GraphPoint>();
+    if (this.mode() === 'overview' && this.cy !== null && this.cy.nodes().length === nodes.length) {
+      this.cy.nodes().forEach((element) => {
+        const graphId = element.data('graphId');
+        if (typeof graphId === 'string') {
+          positions.set(graphId, element.position());
+        }
+      });
+    }
+    if (positions.size !== nodes.length) {
+      positions.clear();
+      const plan = prepareGraphLayout(nodes, edges, 'architecture');
+      for (const [id, position] of plan.positions) {
+        positions.set(id, position);
+      }
+    }
+    return { nodes, edges, positions };
+  }
+
+  private exportFileName(extension: 'svg' | 'png' | 'json'): string {
+    const scope = extension === 'json' ? 'complete' : this.exportScope();
+    return `repolens-${scope}-architecture-${this.projectId()}.${extension}`;
+  }
+
+  private downloadBlob(blob: Blob, fileName: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = window.document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.hidden = true;
+    window.document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   setNeighborhoodOnly(checked: boolean): void {
@@ -663,6 +1560,10 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       this.inspectorNodes().find((candidate) => candidate.id === parentId) ??
       this.findLoadedNode(parentId)
     );
+  }
+
+  groupedRecordCount(node: GraphNode): number {
+    return this.groupedCountByNodeId.get(node.id) ?? 1;
   }
 
   relationshipsForNode(node: GraphNode): readonly RelationshipDetail[] {
@@ -853,8 +1754,23 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     );
     this.inspectorNodes.set(this.nodes());
     this.inspectorEdges.set(localEdges);
+    this.inspectorRelationshipTotal.set(localEdges.length);
     this.inspectorRelationshipsTruncated.set(false);
     this.inspectorError.set('');
+    if (this.masterGraphLoaded()) {
+      const masterEdges = this.masterIncidentEdges.get(node.id) ?? [];
+      const orderedEdges = [...masterEdges].sort((left, right) => {
+        const leftParent = left.type === 'contains' && left.targetId === node.id ? 0 : 1;
+        const rightParent = right.type === 'contains' && right.targetId === node.id ? 0 : 1;
+        return leftParent - rightParent;
+      });
+      this.inspectorNodes.set(this.masterNodes());
+      this.inspectorEdges.set(orderedEdges.slice(0, MAX_INSPECTOR_RELATIONSHIPS));
+      this.inspectorRelationshipTotal.set(masterEdges.length);
+      this.inspectorRelationshipsTruncated.set(masterEdges.length > MAX_INSPECTOR_RELATIONSHIPS);
+      this.inspectorLoading.set(false);
+      return;
+    }
     const parentLoaded =
       node.type === 'project' ||
       localEdges.some((edge) => edge.type === 'contains' && edge.targetId === node.id);
@@ -879,8 +1795,13 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       }
       this.validateInspectionResult(node.id, result);
       this.inspectorNodes.set(result.nodes);
-      this.inspectorEdges.set(result.edges);
-      this.inspectorRelationshipsTruncated.set(result.edgesTruncated || result.nodesTruncated);
+      this.inspectorEdges.set(result.edges.slice(0, MAX_INSPECTOR_RELATIONSHIPS));
+      this.inspectorRelationshipTotal.set(result.edges.length);
+      this.inspectorRelationshipsTruncated.set(
+        result.edgesTruncated ||
+          result.nodesTruncated ||
+          result.edges.length > MAX_INSPECTOR_RELATIONSHIPS,
+      );
     } catch (error) {
       if (revision === this.inspectionRevision && !this.destroyed) {
         this.inspectorError.set(
@@ -1036,6 +1957,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.inspectorNodes.set([]);
     this.inspectorEdges.set([]);
     this.inspectorRelationshipsTruncated.set(false);
+    this.inspectorRelationshipTotal.set(0);
     this.inspectorError.set('');
     this.inspectorLoading.set(false);
     this.status.set(status);
@@ -1043,7 +1965,9 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       return;
     }
 
-    const bundle = createCytoscapeElements(nodes, edges);
+    const initialLayout = prepareGraphLayout(nodes, edges, 'architecture');
+    this.groupedCountByNodeId = new Map(initialLayout.groupedCountByNodeId);
+    const bundle = createCytoscapeElements(nodes, edges, initialLayout);
     this.nodeElementIdByGraphId = new Map(bundle.nodeElementIdByGraphId);
     this.edgeElementIdByGraphId = new Map(bundle.edgeElementIdByGraphId);
     this.cy = this.cytoscapeFactory({
@@ -1062,6 +1986,8 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.bindCytoscapeEvents();
     this.applyFilters();
     this.cy.nodes().toggleClass('show-all-labels', this.showAllLabels());
+    this.cy.edges().toggleClass('show-edge-labels', this.showEdgeLabels());
+    this.updateZoomAwareLabels(this.cy);
     this.scheduleLayout(true);
   }
 
@@ -1070,6 +1996,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (cy === null) {
       return;
     }
+    cy.on('zoom', () => this.updateZoomAwareLabels(cy));
     cy.on('tap', 'node', (event) => {
       const graphId = event.target.data('graphId');
       if (typeof graphId === 'string') {
@@ -1230,6 +2157,21 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     return cy === null ? null : cy.elements(':visible');
   }
 
+  private updateZoomAwareLabels(cy: cytoscape.Core): void {
+    const zoom = cy.zoom();
+    const band = zoom < 0.36 ? 'low' : zoom < 0.9 ? 'medium' : 'high';
+    if (this.labelZoomBand === band) {
+      return;
+    }
+    this.labelZoomBand = band;
+    const label = this.showAllLabels() || band === 'high' ? 'data(label)' : 'data(shortLabel)';
+    const stylesheet = cy.style();
+    if (stylesheet === undefined) {
+      return;
+    }
+    stylesheet.selector('node').style({ label }).update();
+  }
+
   private scheduleLayout(fit: boolean): void {
     const cy = this.cy;
     if (cy === null) {
@@ -1237,106 +2179,252 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     }
     if (this.layoutTimer !== null) {
       window.clearTimeout(this.layoutTimer);
+      this.layoutTimer = null;
     }
+    const previousLayout = this.activeLayout;
+    previousLayout?.stop();
+    if (this.activeLayout === previousLayout) {
+      this.activeLayout = null;
+    }
+    const revision = ++this.layoutRevision;
+    this.layoutProgress.set(true);
     this.layoutTimer = window.setTimeout(() => {
       this.layoutTimer = null;
-      if (this.cy !== cy || cy.destroyed()) {
+      if (this.cy !== cy || cy.destroyed() || revision !== this.layoutRevision) {
+        if (revision === this.layoutRevision) {
+          this.layoutProgress.set(false);
+        }
         return;
       }
-      this.runLayout(cy);
-      if (fit) {
-        this.fitGraph();
-      }
+      void this.runLayout(cy, revision)
+        .then(() => {
+          if (revision === this.layoutRevision && this.cy === cy && fit) {
+            this.fitGraph();
+          }
+        })
+        .catch((error: unknown) => {
+          if (revision === this.layoutRevision && this.cy === cy) {
+            this.layoutFallbackWarning.set(
+              error instanceof Error ? error.message : 'The selected graph layout could not run.',
+            );
+          }
+        })
+        .finally(() => {
+          if (revision === this.layoutRevision) {
+            this.layoutProgress.set(false);
+          }
+        });
     }, 0);
   }
 
-  private runLayout(cy: cytoscape.Core): void {
+  cancelLayout(): void {
+    if (!this.layoutProgress()) {
+      return;
+    }
+    this.layoutRevision += 1;
+    if (this.layoutTimer !== null) {
+      window.clearTimeout(this.layoutTimer);
+      this.layoutTimer = null;
+    }
+    const activeLayout = this.activeLayout;
+    this.activeLayout = null;
+    activeLayout?.stop();
+    this.layoutProgress.set(false);
+    this.layoutFallbackWarning.set(
+      'Layout cancelled. The complete validated graph and its relationships remain unchanged.',
+    );
+  }
+
+  private async runLayout(cy: cytoscape.Core, revision: number): Promise<void> {
     const visible = cy.elements(':visible');
     if (visible.length === 0) {
       return;
     }
-    const layout = this.layoutMode();
-    if (layout === 'dependencies') {
-      const dependencyEdges = cy.edges('[type = "imports"]:visible');
-      const dependencyFiles = cy.nodes('[type = "file"]:visible');
-      const dependencyElements = dependencyFiles.union(dependencyEdges);
-      (dependencyElements.length > 0 ? dependencyElements : visible)
-        .layout({
-          name: 'cose',
-          fit: false,
-          animate: false,
-          randomize: false,
-          numIter: 320,
-          nodeRepulsion: 4_500,
-          idealEdgeLength: 90,
-          componentSpacing: 80,
-        })
-        .run();
-      return;
-    }
-    if (layout === 'services' || layout === 'components') {
-      const focusType = layout === 'services' ? 'service' : 'component';
-      visible
-        .layout({
-          name: 'concentric',
-          fit: false,
-          animate: false,
-          avoidOverlap: true,
-          minNodeSpacing: 28,
-          concentric: (node) => {
-            const type = node.data('type') as GraphNodeType;
-            if (type === focusType) {
-              return 5;
-            }
-            if (type === 'file') {
-              return 3;
-            }
-            if (type === 'folder' || type === 'project') {
-              return 2;
-            }
-            return 1;
-          },
-          levelWidth: (nodes) => Math.max(1, Math.sqrt(nodes.length)),
-        })
-        .run();
-      return;
-    }
-    if (layout === 'supported-flow') {
-      const flowEdges = cy.edges('[type = "imports"]:visible, [type = "exports"]:visible');
-      const fileNodes = cy.nodes('[type = "file"]:visible');
-      const flowNodes = flowEdges.connectedNodes().union(fileNodes);
-      const flowElements = flowNodes.union(flowEdges);
-      const roots = this.nodesWithoutIncomingEdges(flowNodes, flowEdges);
-      (flowElements.length > 0 ? flowElements : visible)
-        .layout({
-          name: 'breadthfirst',
-          directed: true,
-          roots: roots.length > 0 ? roots : undefined,
-          direction: 'rightward',
-          fit: false,
-          padding: 44,
-          spacingFactor: 1.2,
-          avoidOverlap: true,
-          animate: false,
-        })
-        .run();
+    const mode = this.layoutMode();
+    const plan = prepareGraphLayout(this.nodes(), this.edges(), mode);
+    this.layoutFallbackWarning.set(plan.fallbackReason ?? '');
+    const architecturePlan =
+      mode === 'architecture'
+        ? plan
+        : prepareGraphLayout(this.nodes(), this.edges(), 'architecture');
+    this.applyPositions(cy, architecturePlan.positions);
+    await this.yieldToRenderer();
+    if (revision !== this.layoutRevision || this.cy !== cy || cy.destroyed()) {
       return;
     }
 
-    const roots = cy.nodes('[type = "project"]:visible').map((node) => node.id());
-    visible
-      .layout({
+    if (plan.strategy === 'preset') {
+      this.applyPositions(cy, plan.positions);
+      cy.layout({ name: 'preset', fit: false, animate: false }).run();
+      return;
+    }
+
+    if (mode === 'architecture' || mode === 'grid') {
+      this.applyPositions(cy, plan.positions);
+      cy.layout({ name: 'preset', fit: false, animate: false }).run();
+      return;
+    }
+
+    if (mode === 'hierarchical') {
+      const structureEdges = cy.edges('[type = "contains"]:visible, [type = "exports"]:visible');
+      const structure = cy.nodes(':visible').union(structureEdges);
+      const roots = cy.nodes('[type = "project"]:visible').map((node) => node.id());
+      await this.runCytoscapeLayout(cy, structure, {
         name: 'breadthfirst',
         directed: true,
         roots: roots.length > 0 ? roots : undefined,
         direction: 'downward',
         fit: false,
-        padding: 44,
-        spacingFactor: 1.15,
+        padding: 60,
+        spacingFactor: 1.45,
         avoidOverlap: true,
         animate: false,
-      })
-      .run();
+      });
+      return;
+    }
+
+    if (mode === 'dependencies') {
+      const imports = cy.edges('[type = "imports"]:visible');
+      const files = cy.nodes('[type = "file"]:visible');
+      if (imports.length === 0) {
+        this.layoutFallbackWarning.set(
+          'No resolved import relationships were detected. All nodes remain available in the actual architecture layout.',
+        );
+        return;
+      }
+      await this.runCytoscapeLayout(cy, files.union(imports), this.forceOptions());
+      return;
+    }
+
+    if (mode === 'application-flow') {
+      const flowEdges = cy.edges(
+        '[type = "imports"]:visible, [type = "exports"]:visible, [type = "calls"]:visible, [type = "api-call"]:visible, [type = "uses-model"]:visible',
+      );
+      if (flowEdges.length === 0) {
+        this.layoutFallbackWarning.set(
+          'The analyzer has not emitted supported execution-flow relationships for this project. No connections were inferred; all validated records remain visible.',
+        );
+        return;
+      }
+      const flowNodes = flowEdges.connectedNodes();
+      const roots = this.nodesWithoutIncomingEdges(flowNodes, flowEdges);
+      await this.runCytoscapeLayout(cy, flowNodes.union(flowEdges), {
+        name: 'breadthfirst',
+        directed: true,
+        roots: roots.length > 0 ? roots : undefined,
+        direction: 'rightward',
+        fit: false,
+        padding: 60,
+        spacingFactor: 1.35,
+        avoidOverlap: true,
+        animate: false,
+      });
+      return;
+    }
+
+    if (mode === 'radial') {
+      await this.runCytoscapeLayout(cy, visible, {
+        name: 'concentric',
+        fit: false,
+        avoidOverlap: true,
+        minNodeSpacing: 50,
+        concentric: (node) => {
+          const type = node.data('type') as GraphNodeType;
+          if (type === 'project') return 6;
+          if (type === 'folder') return 5;
+          if (type === 'file') return 4;
+          return 2;
+        },
+        levelWidth: (nodes) => Math.max(1, Math.sqrt(nodes.length)),
+        animate: false,
+      });
+      return;
+    }
+
+    await this.runCytoscapeLayout(cy, visible, this.forceOptions());
+  }
+
+  private forceOptions(): cytoscape.LayoutOptions {
+    return {
+      name: 'cose',
+      fit: false,
+      animate: true,
+      animationDuration: 650,
+      randomize: false,
+      numIter: 120,
+      nodeRepulsion: 6_500,
+      idealEdgeLength: 100,
+      componentSpacing: 120,
+      gravity: 0.22,
+      padding: 50,
+    };
+  }
+
+  private async runCytoscapeLayout(
+    cy: cytoscape.Core,
+    elements: cytoscape.CollectionReturnValue,
+    options: cytoscape.LayoutOptions,
+  ): Promise<void> {
+    if (elements.length === 0) {
+      return;
+    }
+    const layout = elements.layout(options);
+    this.activeLayout = layout;
+    await new Promise<void>((resolve, reject) => {
+      let finished = false;
+      let timeout: number | null = null;
+      const cleanup = (): void => {
+        if (timeout !== null) {
+          window.clearTimeout(timeout);
+        }
+        layout.off('layoutstop', finish);
+        if (this.activeLayout === layout) {
+          this.activeLayout = null;
+        }
+      };
+      const finish = (): void => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        cleanup();
+        resolve();
+      };
+      layout.one('layoutstop', finish);
+      timeout = window.setTimeout(() => {
+        if (finished) {
+          return;
+        }
+        this.layoutFallbackWarning.set(
+          `The ${this.layoutMode()} layout exceeded ${Math.round(LAYOUT_TIMEOUT_MS / 1_000)} seconds and was stopped. The complete graph remains intact.`,
+        );
+        layout.stop();
+        finish();
+      }, LAYOUT_TIMEOUT_MS);
+      try {
+        layout.run();
+      } catch (error) {
+        finished = true;
+        cleanup();
+        reject(error);
+      }
+    });
+  }
+
+  private applyPositions(
+    cy: cytoscape.Core,
+    positions: ReadonlyMap<string, { readonly x: number; readonly y: number }>,
+  ): void {
+    cy.nodes().forEach((element) => {
+      const graphId = element.data('graphId');
+      if (typeof graphId !== 'string') {
+        return;
+      }
+      const position = positions.get(graphId);
+      if (position !== undefined) {
+        element.position({ x: position.x, y: position.y });
+      }
+    });
   }
 
   private nodesWithoutIncomingEdges(
@@ -1360,15 +2448,169 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   }
 
   private destroyCytoscape(): void {
+    this.layoutRevision += 1;
     if (this.layoutTimer !== null) {
       window.clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
     }
+    const activeLayout = this.activeLayout;
+    this.activeLayout = null;
+    activeLayout?.stop();
     this.cy?.destroy();
     this.cy = null;
     this.nodeElementIdByGraphId.clear();
     this.edgeElementIdByGraphId.clear();
+    this.groupedCountByNodeId.clear();
   }
+}
+
+export function createGraphSvgDocument(
+  model: GraphExportModel,
+  showAllLabels: boolean,
+  showEdgeLabels: boolean,
+): SvgGraphDocument {
+  if (model.nodes.length === 0) {
+    throw new Error('There are no graph nodes available to export.');
+  }
+  const positions = new Map(model.positions);
+  const fallback = prepareGraphLayout(model.nodes, model.edges, 'architecture');
+  if (model.nodes.some((node) => !positions.has(node.id))) {
+    for (const [id, point] of fallback.positions) {
+      if (!positions.has(id)) {
+        positions.set(id, point);
+      }
+    }
+  }
+  const coordinates = model.nodes
+    .map((node) => positions.get(node.id))
+    .filter((point): point is GraphPoint => point !== undefined);
+  if (coordinates.length !== model.nodes.length) {
+    throw new Error('Some graph nodes do not have exportable positions.');
+  }
+  const verticalMargin = 72;
+  const showLabels = showAllLabels || model.nodes.length <= 600;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let maxLabelWidth = 0;
+  for (const point of coordinates) {
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
+  }
+  for (const node of model.nodes) {
+    if (!showLabels && node.type !== 'project' && node.type !== 'folder') {
+      continue;
+    }
+    const name = humanReadableNodeName(node);
+    const groupedCount = fallback.groupedCountByNodeId.get(node.id) ?? 1;
+    const label =
+      groupedCount > 1 ? `${name} · ${groupedCount.toLocaleString()} actual records` : name;
+    maxLabelWidth = Math.max(maxLabelWidth, label.length * 7.5);
+  }
+  const horizontalMargin = Math.max(72, Math.ceil(maxLabelWidth / 2 + 16));
+  const width = Math.max(640, Math.ceil(maxX - minX + horizontalMargin * 2));
+  const height = Math.max(480, Math.ceil(maxY - minY + verticalMargin * 2));
+  const nodeById = new Map(model.nodes.map((node) => [node.id, node]));
+  const background = themeColor('--rl-background', '#111827');
+  const textColor = themeColor('--rl-text', '#f3f4f6');
+  const borderColor = themeColor('--rl-border', '#526174');
+  const markers = GRAPH_EDGE_TYPES.map(
+    (type) =>
+      `<marker id="arrow-${type}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${escapeXml(edgeColor(type))}"/></marker>`,
+  ).join('');
+  const edgeMarkup = model.edges
+    .map((edge) => {
+      const source = positions.get(edge.sourceId);
+      const target = positions.get(edge.targetId);
+      if (source === undefined || target === undefined) {
+        return '';
+      }
+      const startX = source.x - minX + horizontalMargin;
+      const startY = source.y - minY + verticalMargin;
+      const endX = target.x - minX + horizontalMargin;
+      const endY = target.y - minY + verticalMargin;
+      const edgeTitle = `${nodeById.get(edge.sourceId)?.name ?? edge.sourceId} ${edge.type} ${nodeById.get(edge.targetId)?.name ?? edge.targetId}`;
+      const dash = svgEdgeDash(edge.type);
+      const label = edge.specifier ?? edge.name ?? edge.type;
+      const path =
+        edge.sourceId === edge.targetId
+          ? `M ${startX} ${startY} C ${startX + 32} ${startY - 58}, ${startX - 32} ${startY - 58}, ${startX} ${startY}`
+          : `M ${startX} ${startY} L ${endX} ${endY}`;
+      const midX = (startX + endX) / 2;
+      const midY = (startY + endY) / 2 - 5;
+      return `<g class="relationship"><title>${escapeXml(edgeTitle)}</title><path d="${path}" fill="none" stroke="${escapeXml(edgeColor(edge.type))}" stroke-width="${edge.type === 'imports' ? 2.2 : 1.5}" opacity="${edge.type === 'contains' ? 0.48 : 0.76}"${dash === '' ? '' : ` stroke-dasharray="${dash}"`} marker-end="url(#arrow-${edge.type})"/>${showEdgeLabels ? `<text x="${midX}" y="${midY}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="10" fill="${escapeXml(textColor)}" stroke="${escapeXml(background)}" stroke-width="3" paint-order="stroke">${escapeXml(label)}</text>` : ''}</g>`;
+    })
+    .join('');
+  const nodeMarkup = model.nodes
+    .map((node) => {
+      const point = positions.get(node.id);
+      if (point === undefined) {
+        return '';
+      }
+      const x = point.x - minX + horizontalMargin;
+      const y = point.y - minY + verticalMargin;
+      const radius = node.type === 'project' ? 23 : node.type === 'folder' ? 19 : 14;
+      const name = humanReadableNodeName(node);
+      const groupedCount = fallback.groupedCountByNodeId.get(node.id) ?? 1;
+      const label =
+        groupedCount > 1 ? `${name} · ${groupedCount.toLocaleString()} actual records` : name;
+      const location = node.relativePath ?? node.filePath ?? '';
+      const shouldShowLabel = showLabels || node.type === 'project' || node.type === 'folder';
+      const shape = svgNodeShape(node.type, x, y, radius);
+      return `<g class="architecture-node"><title>${escapeXml(`${label} · ${node.type}${location.length > 0 ? ` · ${location}` : ''}`)}</title>${shape.replaceAll('$COLOR', escapeXml(nodeColor(node.type))).replaceAll('$BORDER', escapeXml(borderColor))}${shouldShowLabel ? `<text x="${x}" y="${y + radius + 16}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="12" font-weight="600" fill="${escapeXml(textColor)}" stroke="${escapeXml(background)}" stroke-width="3.5" paint-order="stroke">${escapeXml(label)}</text>` : ''}</g>`;
+    })
+    .join('');
+
+  return {
+    width,
+    height,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="graph-title"><title id="graph-title">RepoLens ${model.nodes.length.toLocaleString()}-node architecture graph</title><defs>${markers}</defs><rect width="100%" height="100%" fill="${escapeXml(background)}"/><g>${edgeMarkup}</g><g>${nodeMarkup}</g></svg>`,
+  };
+}
+
+function svgNodeShape(type: GraphNodeType, x: number, y: number, radius: number): string {
+  if (type === 'project') {
+    return `<rect x="${x - radius * 1.5}" y="${y - radius}" width="${radius * 3}" height="${radius * 2}" rx="${radius / 3}" fill="$COLOR" stroke="$BORDER" stroke-width="2"/>`;
+  }
+  if (type === 'folder') {
+    return `<path d="M ${x - radius} ${y - radius * 0.65} h ${radius * 0.65} l ${radius * 0.3} ${radius * 0.35} h ${radius * 1.05} v ${radius * 1.4} h ${-radius * 2} z" fill="$COLOR" stroke="$BORDER" stroke-width="2"/>`;
+  }
+  if (type === 'interface') {
+    return `<polygon points="${x},${y - radius} ${x + radius},${y} ${x},${y + radius} ${x - radius},${y}" fill="$COLOR" stroke="$BORDER" stroke-width="2"/>`;
+  }
+  if (type === 'function' || type === 'api-route') {
+    return `<polygon points="${x - radius * 0.7},${y - radius} ${x + radius * 0.7},${y - radius} ${x + radius},${y} ${x + radius * 0.7},${y + radius} ${x - radius * 0.7},${y + radius} ${x - radius},${y}" fill="$COLOR" stroke="$BORDER" stroke-width="2"/>`;
+  }
+  return `<circle cx="${x}" cy="${y}" r="${radius}" fill="$COLOR" stroke="$BORDER" stroke-width="2"/>`;
+}
+
+function svgEdgeDash(type: GraphEdgeType): string {
+  switch (type) {
+    case 'contains':
+    case 'calls':
+    case 'api-call':
+    case 'extends':
+      return '6 4';
+    case 'exports':
+    case 'uses-model':
+      return '2 4';
+    case 'implements':
+      return '8 3 2 3';
+    default:
+      return '';
+  }
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
 }
 
 /** Uses source evidence or a type-specific fallback; graph IDs are never rendered as names. */
@@ -1412,6 +2654,7 @@ export function humanReadableNodeName(node: GraphNode): string {
 export function createCytoscapeElements(
   nodes: readonly GraphNode[],
   edges: readonly GraphEdge[],
+  layoutPlan?: GraphLayoutPlan,
 ): CytoscapeElementBundle {
   const nodeElementIdByGraphId = new Map<string, string>();
   for (const [index, node] of nodes.entries()) {
@@ -1436,7 +2679,19 @@ export function createCytoscapeElements(
     if (id === undefined) {
       throw new Error(`Graph node ${node.id} could not be mapped into Cytoscape.`);
     }
-    const label = humanReadableNodeName(node);
+    const name = humanReadableNodeName(node);
+    const groupedCount = layoutPlan?.groupedCountByNodeId.get(node.id) ?? 1;
+    const groupSuffix = groupedCount > 1 ? ` · ${groupedCount.toLocaleString()}` : '';
+    const shortName =
+      name.length + groupSuffix.length > 32
+        ? `${name.slice(0, Math.max(1, 31 - groupSuffix.length))}…`
+        : name;
+    const label = groupedCount > 1 ? `${name} · ${groupedCount.toLocaleString()} items` : name;
+    const shortLabel = `${shortName}${groupSuffix}`;
+    const parentGraphId = layoutPlan?.parentByNodeId.get(node.id);
+    const parentElementId =
+      parentGraphId === undefined ? undefined : nodeElementIdByGraphId.get(parentGraphId);
+    const position = layoutPlan?.positions.get(node.id);
     return {
       group: 'nodes',
       data: {
@@ -1444,18 +2699,21 @@ export function createCytoscapeElements(
         graphId: node.id,
         type: node.type,
         label,
-        shortLabel: label.length > 24 ? `${label.slice(0, 23)}…` : label,
+        shortLabel,
         color: nodeColor(node.type),
         shape: nodeShape(node.type),
+        ...(parentElementId === undefined ? {} : { parent: parentElementId }),
+        groupedCount: layoutPlan?.groupedCountByNodeId.get(node.id) ?? 0,
         size:
           node.type === 'project'
-            ? 44
+            ? 48
             : node.type === 'folder'
-              ? 34
+              ? 38
               : node.type === 'file'
-                ? 29
-                : 24,
+                ? 30
+                : 26,
       },
+      ...(position === undefined ? {} : { position: { x: position.x, y: position.y } }),
     };
   });
   const edgeElements: cytoscape.ElementDefinition[] = edges.map((edge) => {
@@ -1503,21 +2761,31 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
         width: 'data(size)',
         height: 'data(size)',
         color: text,
-        'font-size': 11,
-        'min-zoomed-font-size': 9,
+        'font-size': 12,
+        'min-zoomed-font-size': 7,
         'font-family': 'Inter, system-ui, sans-serif',
         'text-wrap': 'ellipsis',
-        'text-max-width': '180px',
+        'text-max-width': '220px',
         'text-overflow-wrap': 'anywhere',
         'text-valign': 'bottom',
         'text-halign': 'center',
-        'text-margin-y': 5,
+        'text-margin-y': 6,
         'text-outline-color': background,
-        'text-outline-width': 2,
+        'text-outline-width': 2.5,
         'border-width': 1.5,
         'border-color': border,
         'overlay-opacity': 0,
       },
+    },
+    {
+      selector: 'node[type = "project"], node[type = "folder"]',
+      style: { 'min-zoomed-font-size': 5, 'font-weight': 700 },
+    },
+    { selector: 'node[type = "file"]', style: { 'min-zoomed-font-size': 10 } },
+    {
+      selector:
+        'node[type = "component"], node[type = "service"], node[type = "class"], node[type = "function"], node[type = "interface"], node[type = "api-route"], node[type = "database-model"]',
+      style: { 'min-zoomed-font-size': 14 },
     },
     {
       selector: 'edge',
@@ -1526,14 +2794,36 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
         'line-color': 'data(color)',
         'target-arrow-color': 'data(color)',
         'target-arrow-shape': 'triangle',
-        'arrow-scale': 0.85,
+        'arrow-scale': 0.9,
         'curve-style': 'bezier',
-        opacity: 0.8,
+        opacity: 0.76,
         'overlay-opacity': 0,
       },
     },
-    { selector: 'edge[type = "contains"]', style: { 'line-style': 'dashed', opacity: 0.65 } },
-    { selector: 'edge[type = "imports"]', style: { width: 2.2, 'z-index': 2 } },
+    {
+      selector: 'edge[type = "contains"]',
+      style: { 'line-style': 'dashed', opacity: 0.5, width: 1.1 },
+    },
+    { selector: 'edge[type = "imports"]', style: { width: 1.8, 'z-index': 2 } },
+    { selector: 'edge[type = "exports"]', style: { 'line-style': 'dotted' } },
+    { selector: 'edge[type = "calls"]', style: { 'line-style': 'dashed' } },
+    { selector: 'edge[type = "implements"]', style: { 'target-arrow-shape': 'vee' } },
+    { selector: 'edge[type = "extends"]', style: { 'target-arrow-shape': 'triangle-tee' } },
+    { selector: 'edge[type = "api-call"]', style: { width: 2, 'line-style': 'dashed' } },
+    { selector: 'edge[type = "uses-model"]', style: { 'line-style': 'dotted' } },
+    {
+      selector: 'edge.show-edge-labels',
+      style: {
+        label: 'data(label)',
+        color: text,
+        'font-size': 9,
+        'min-zoomed-font-size': 10,
+        'text-rotation': 'autorotate',
+        'text-background-color': background,
+        'text-background-opacity': 0.9,
+        'text-background-padding': '2px',
+      },
+    },
     { selector: '.dimmed', style: { opacity: 0.42 } },
     {
       selector: '.neighbor-highlight',
@@ -1550,7 +2840,12 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
     { selector: '.filtered-out, .outside-neighborhood', style: { display: 'none' } },
     {
       selector: 'node.show-all-labels',
-      style: { label: 'data(label)', 'text-wrap': 'wrap', 'text-max-width': '230px' },
+      style: {
+        label: 'data(label)',
+        'text-wrap': 'wrap',
+        'text-max-width': '230px',
+        'min-zoomed-font-size': 4,
+      },
     },
     {
       selector: 'node.selected',

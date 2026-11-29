@@ -7,6 +7,7 @@ import {
   graphNeighborhoodQuerySchema,
   graphNodeQuerySchema,
   graphPathQuerySchema,
+  graphSnapshotQuerySchema,
   scanConfigSchema,
   successResult,
   type Result,
@@ -54,6 +55,9 @@ export const graphProjectPayloadSchema = z.object({ projectId: z.uuid() }).stric
 export const graphQueryPayloadSchema = z
   .object({ projectId: z.uuid(), query: graphNodeQuerySchema })
   .strict();
+export const graphSnapshotPagePayloadSchema = z
+  .object({ projectId: z.uuid(), query: graphSnapshotQuerySchema })
+  .strict();
 export const graphNeighborhoodPayloadSchema = z
   .object({ projectId: z.uuid(), query: graphNeighborhoodQuerySchema })
   .strict();
@@ -89,6 +93,7 @@ const payloadSchemas: Record<IpcChannel, z.ZodType> = {
   [IPC_CHANNELS.graphsGenerate]: graphGeneratePayloadSchema,
   [IPC_CHANNELS.graphsSummary]: graphProjectPayloadSchema,
   [IPC_CHANNELS.graphsQuery]: graphQueryPayloadSchema,
+  [IPC_CHANNELS.graphsSnapshotPage]: graphSnapshotPagePayloadSchema,
   [IPC_CHANNELS.graphsNeighborhood]: graphNeighborhoodPayloadSchema,
   [IPC_CHANNELS.graphsDependencies]: graphDependenciesPayloadSchema,
   [IPC_CHANNELS.graphsShortestPath]: graphPathPayloadSchema,

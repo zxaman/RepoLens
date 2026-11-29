@@ -1,27 +1,27 @@
 # Changelog
 
-## [Unreleased] — Phase 5 explicit graph generation and Architecture Explorer (target v0.5.0; implementation on branch `arena/f74b7a83-repolens`)
+## [Unreleased] — Phase 5 explicit graph generation and complete-graph explorer (target v0.5.0)
 
 ### Added
 
-- Shared Zod contracts for analyzed-file inventories, graph-generation requests/reports, progress, nodes/edges/dependencies, paged queries, bounded directional neighborhoods, cycles, and JSON export, with normalized-path, identity, reference, endpoint, truncation, and size validation.
+- Shared Zod contracts for analyzed-file inventories, graph-generation requests/reports, progress, nodes/edges/dependencies, paged queries and complete-snapshot pages, bounded directional neighborhoods, cycles, and JSON export, with normalized-path, identity, reference, endpoint, truncation, and size validation.
 - Framework-independent asynchronous Graphology construction from real Phase 4 `AnalysisResult` data. Parser-confirmed files remain in the graph even when they have no symbols/imports; relationships are evidence-backed, and resolved, external, and unresolved imports remain distinct.
 - Explicit `graphs.generate(projectId, scanId, analysisId)` IPC/preload API and project-details report panel. Generation requires the matching current completed scan and completed/partial analysis, at least one analyzed source file, and inventory consistency; it revalidates current scan/analysis before publication. The bridge also exposes validated paged node queries and bounded directional neighborhoods.
 - Partial-result warnings, user-safe failure reports for failed/stale/empty/out-of-inventory cases, and no partial or project-only graph publication.
 - Project-ID-keyed in-memory graph lifecycle with revision leases, stale-publication prevention, replacement, disposal, age/capacity cleanup, and progress. Full scan inventories and analysis results use separate bounded 50-project LRU memory caches.
 - Directed local dependency traversal/dependent queries with cycle-safe depth limits, shortest paths, deterministic node queries whose returned edges reference only page nodes, neighborhoods capped at 250 nodes / 3 hops / 2,000 edges, metrics, iterative SCC detection, and bounded canonical simple-cycle enumeration.
-- A progressive Cytoscape Architecture Explorer in project details. It starts from a bounded project neighborhood and supports paged search (100 per request, up to 600 rendered nodes per search view), type filters, selection/highlighting, viewport controls, and depth/direction-controlled neighborhood expansion; graph data is fetched as validated DTOs and the whole graph is never loaded into one renderer scene.
+- A complete-snapshot Cytoscape Architecture Explorer in project details. It loads the full validated graph through bounded pages (up to 5,000 nodes / 10,000 edges per page) and supports overview, category, paged name/path search (up to 600 rendered nodes), bounded custom graphs (2,500 selected nodes), evidence-backed application-flow focus, type filters, seven layouts, labels, inspector/source reveal, and depth/direction-controlled neighborhoods (up to 250 nodes / 3 hops / 2,000 edges). An application-wide preference stores the default layout; analysis coverage exposes at most 100 analyzed paths and 100 diagnostics with explicit retention caveats.
 - Deterministic graph-engine/provider/schema/service/IPC/bridge/UI tests and real worker/workflow assertions for explicit graph counts, cycles, endpoint-valid search pages, and bounded neighborhoods. See [Graph Engine](docs/GRAPH_ENGINE.md).
 
 ### Scope and limitations
 
-- Only Phase 4 evidence is used. Graphs do not infer calls, inheritance, API routes, or database models. The renderer progressively browses bounded graph subsets rather than drawing the whole graph at once; a CLI graph command is not included.
-- Graphs are transient and bounded in memory. JSON is the only graph export; GraphML, persistence/SQLite/Drizzle, incremental indexing, report/ZIP/SVG/PNG export, and change-impact analysis are not implemented. The core engine supports cancellation, but the desktop generation action has no graph-specific cancel control.
+- Only Phase 4 evidence is used. Graphs do not infer calls, inheritance, API routes, or database models. The renderer retains a validated full snapshot for the overview; large graphs warn and switch to deterministic evidence-based layouts at configured thresholds. A CLI graph command is not included.
+- Graphs are transient and bounded in memory. SVG/PNG can export the current or complete graph; JSON exports the complete graph. GraphML, persistence/SQLite/Drizzle, incremental indexing, report/ZIP export, and change-impact analysis are not implemented. The core engine supports cancellation, but the desktop generation action has no graph-specific cancel control.
 - Automated verification does not replace the outstanding supported-platform Electron GUI/native-picker/graph-generation smoke test.
 
 ### Verification
 
-- `npm test` passed: 36 Vitest files / 135 tests, 4 Angular spec files / 11 tests, emitted worker smoke test, and desktop workflow integration covering explicit generation/progress, endpoint-valid search pages, project/directed-import neighborhoods, queries, paths, cycles, JSON export, disposal, scan cancellation, history, and source integrity. The worker smoke test built 6 nodes / 8 edges; the desktop workflow built 10 nodes / 16 edges with 1 cycle.
+- `npm test` passed: 37 Vitest files / 144 tests, 6 Angular spec files / 18 tests, emitted worker smoke test, and desktop workflow integration covering explicit generation/progress, endpoint-valid search pages, project/directed-import neighborhoods, queries, paths, cycles, JSON export, disposal, scan cancellation, history, and source integrity. The worker smoke test built 6 nodes / 8 edges; the desktop workflow built 10 nodes / 16 edges with 1 cycle. Angular explorer tests also cover complete snapshot loading, category/custom/application-flow focus, SVG generation, and graph-filter counts.
 - `npm run build`, `npm run typecheck`, `npm run lint`, and `npm run format:check` passed. Production Angular output has non-fatal initial-bundle and component-style budget warnings; see [Project Status](PROJECT_STATUS.md).
 - Electron's native GUI/picker and supported-platform manual smoke test remain unverified in this sandbox.
 

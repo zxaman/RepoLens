@@ -7,6 +7,8 @@ import type {
   GraphNeighborhoodResult,
   GraphNodeQuery,
   GraphNodeQueryResult,
+  GraphSnapshotPage,
+  GraphSnapshotQuery,
   GraphSummary,
   RepoLensAPI,
   Result,
@@ -36,6 +38,17 @@ export class GraphService {
 
   async query(projectId: string, query: GraphNodeQuery): Promise<GraphNodeQueryResult | null> {
     return unwrap(await this.getBridge().graphs.query(projectId, query));
+  }
+
+  async snapshotPage(
+    projectId: string,
+    query: GraphSnapshotQuery,
+  ): Promise<GraphSnapshotPage | null> {
+    return unwrap(await this.getBridge().graphs.snapshotPage(projectId, query));
+  }
+
+  async exportJson(projectId: string): Promise<string | null> {
+    return unwrap(await this.getBridge().graphs.exportJson(projectId));
   }
 
   async neighborhood(

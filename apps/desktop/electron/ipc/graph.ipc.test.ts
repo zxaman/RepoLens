@@ -1,6 +1,7 @@
 import {
   graphGenerationReportSchema,
   graphNeighborhoodResultSchema,
+  graphSnapshotPageSchema,
   graphSummarySchema,
 } from '@repolens/shared';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
@@ -93,6 +94,22 @@ const summary = graphSummarySchema.parse({
     selfLoopCount: 0,
   },
 });
+const snapshotPage = graphSnapshotPageSchema.parse({
+  ...summary,
+  nodesOffset: 0,
+  edgesOffset: 0,
+  nodesLimit: 5_000,
+  edgesLimit: 10_000,
+  nodes: [
+    {
+      id: `project:${projectId}`,
+      projectId,
+      type: 'project',
+      name: 'fixture-project',
+    },
+  ],
+  edges: [],
+});
 
 describe('graph IPC', () => {
   it('validates payloads and graph responses behind the trusted-sender guard', async () => {
@@ -125,6 +142,7 @@ describe('graph IPC', () => {
       ),
       summary: vi.fn(async () => summary),
       query: vi.fn(async () => null),
+      snapshotPage: vi.fn(async () => snapshotPage),
       neighborhood: vi.fn(async () => neighborhood),
       dependencies: vi.fn(async () => null),
       shortestPath: vi.fn(async () => null),
@@ -160,6 +178,19 @@ describe('graph IPC', () => {
       data: summary,
     });
     expect(graphs.summary).toHaveBeenCalledWith(projectId);
+
+    const snapshotQuery = {
+      nodesOffset: 0,
+      edgesOffset: 0,
+      nodesLimit: 5_000,
+      edgesLimit: 10_000,
+    } as const;
+    const snapshotHandler = handlers.get(IPC_CHANNELS.graphsSnapshotPage);
+    await expect(snapshotHandler?.(event, { projectId, query: snapshotQuery })).resolves.toEqual({
+      ok: true,
+      data: snapshotPage,
+    });
+    expect(graphs.snapshotPage).toHaveBeenCalledWith(projectId, snapshotQuery);
 
     const neighborhoodQuery = {
       nodeId: `project:${projectId}`,
@@ -199,7 +230,7 @@ describe('graph IPC', () => {
       rootPath: '/private/path',
     });
     expect(strictPayloadResult).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
-    expect(senderGuard).toHaveBeenCalledTimes(7);
+    expect(senderGuard).toHaveBeenCalledTimes(8);
   });
 
   it('rejects an invalid graph object returned by a service before IPC resolves', async () => {

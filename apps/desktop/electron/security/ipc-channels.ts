@@ -6,6 +6,7 @@ import type {
   GraphNeighborhoodQuery,
   GraphNodeQuery,
   GraphPathQuery,
+  GraphSnapshotQuery,
   ScanConfig,
 } from '@repolens/shared';
 
@@ -31,6 +32,7 @@ export const IPC_CHANNELS = {
   graphsGenerate: 'graphs:generate',
   graphsSummary: 'graphs:summary',
   graphsQuery: 'graphs:query',
+  graphsSnapshotPage: 'graphs:snapshot-page',
   graphsNeighborhood: 'graphs:neighborhood',
   graphsDependencies: 'graphs:dependencies',
   graphsShortestPath: 'graphs:shortest-path',
@@ -87,6 +89,10 @@ export interface IpcPayloadByChannel {
   [IPC_CHANNELS.graphsGenerate]: GraphGenerationRequest;
   [IPC_CHANNELS.graphsSummary]: { readonly projectId: string };
   [IPC_CHANNELS.graphsQuery]: { readonly projectId: string; readonly query: GraphNodeQuery };
+  [IPC_CHANNELS.graphsSnapshotPage]: {
+    readonly projectId: string;
+    readonly query: GraphSnapshotQuery;
+  };
   [IPC_CHANNELS.graphsNeighborhood]: {
     readonly projectId: string;
     readonly query: GraphNeighborhoodQuery;

@@ -9,6 +9,7 @@ import {
   graphNodeQueryResultSchema,
   graphPathResultSchema,
   graphSummarySchema,
+  graphSnapshotPageSchema,
   graphTraversalResultSchema,
   successResult,
   type AppError,
@@ -16,6 +17,7 @@ import {
   type GraphNeighborhoodResult,
   type GraphNodeQueryResult,
   type GraphPathResult,
+  type GraphSnapshotPage,
   type GraphGenerationReport,
   type GraphSummary,
   type GraphTraversalResult,
@@ -33,6 +35,7 @@ import {
   graphPathPayloadSchema,
   graphProjectPayloadSchema,
   graphQueryPayloadSchema,
+  graphSnapshotPagePayloadSchema,
 } from './validation.js';
 import {
   invalidPayloadAsResult,
@@ -81,6 +84,17 @@ export function registerGraphIpc(
         graphNodeQueryResultSchema.nullable().parse(await graphs.query(projectId, query)),
       ),
     invalidPayloadAsResult<GraphNodeQueryResult | null>(),
+  );
+  registerValidatedHandler(
+    ipcMain,
+    IPC_CHANNELS.graphsSnapshotPage,
+    senderGuard,
+    graphSnapshotPagePayloadSchema,
+    ({ projectId, query }) =>
+      safely('complete graph snapshot page', async () =>
+        graphSnapshotPageSchema.nullable().parse(await graphs.snapshotPage(projectId, query)),
+      ),
+    invalidPayloadAsResult<GraphSnapshotPage | null>(),
   );
   registerValidatedHandler(
     ipcMain,

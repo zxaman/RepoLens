@@ -379,6 +379,35 @@ describe('Graphology in-memory graph engine', () => {
     ).toBe(true);
   });
 
+  it('pages every validated node and edge without truncation for the complete architecture view', async () => {
+    const graph = await buildProjectGraph(makeAnalysis());
+    const exported = graph.toExport();
+    const nodes = [];
+    const edges = [];
+    let nodesOffset = 0;
+    let edgesOffset = 0;
+
+    while (nodesOffset < exported.nodes.length || edgesOffset < exported.edges.length) {
+      const page = graph.snapshotPage({
+        nodesOffset,
+        edgesOffset,
+        nodesLimit: 3,
+        edgesLimit: 4,
+      });
+      expect(page.metrics.nodeCount).toBe(exported.nodes.length);
+      expect(page.metrics.edgeCount).toBe(exported.edges.length);
+      nodes.push(...page.nodes);
+      edges.push(...page.edges);
+      nodesOffset += page.nodes.length;
+      edgesOffset += page.edges.length;
+    }
+
+    expect(nodes).toEqual(exported.nodes);
+    expect(edges).toEqual(exported.edges);
+    expect(new Set(nodes.map((node) => node.id)).size).toBe(exported.metrics.nodeCount);
+    expect(new Set(edges.map((edge) => edge.id)).size).toBe(exported.metrics.edgeCount);
+  });
+
   it('caps graph-query relationships and reports when the page is truncated', async () => {
     const base = makeAnalysis();
     const extraImports = Array.from({ length: GRAPH_MAX_QUERY_EDGES + 1 }, (_, index) => {

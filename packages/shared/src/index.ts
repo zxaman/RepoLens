@@ -18,6 +18,8 @@ export type {
   GraphNode,
   GraphNodeQuery,
   GraphNodeQueryResult,
+  GraphSnapshotPage,
+  GraphSnapshotQuery,
   GraphNodeType,
   GraphPathQuery,
   GraphPathResult,
@@ -33,6 +35,8 @@ export {
   GRAPH_MAX_QUERY_EDGES,
   GRAPH_MAX_NEIGHBORHOOD_DEPTH,
   GRAPH_MAX_NEIGHBORHOOD_NODES,
+  GRAPH_SNAPSHOT_EDGE_PAGE_SIZE,
+  GRAPH_SNAPSHOT_NODE_PAGE_SIZE,
   graphBuildProgressSchema,
   graphCycleQuerySchema,
   graphCycleReportSchema,
@@ -52,6 +56,8 @@ export {
   graphNeighborhoodResultSchema,
   graphNodeQueryResultSchema,
   graphNodeQuerySchema,
+  graphSnapshotPageSchema,
+  graphSnapshotQuerySchema,
   graphNodeSchema,
   graphNodeTypeSchema,
   graphPathQuerySchema,
@@ -95,7 +101,11 @@ export {
 export type { AppInfo } from './schemas/app-info.schema.js';
 export { appInfoSchema } from './schemas/app-info.schema.js';
 export type { AppSettings } from './schemas/app-settings.schema.js';
-export { appSettingsSchema, DEFAULT_APP_SETTINGS } from './schemas/app-settings.schema.js';
+export {
+  appSettingsSchema,
+  DEFAULT_APP_SETTINGS,
+  graphLayoutPreferenceSchema,
+} from './schemas/app-settings.schema.js';
 export type {
   ProjectImportCommitResult,
   ProjectImportPreview,
