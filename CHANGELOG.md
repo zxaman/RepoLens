@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased] — Phase 8 analysis-engine foundation
+
+### Added
+
+- Versioned shared Analysis IR (`1.0.0`) with bounded metadata, per-file status, nullable export certainty, evidence-backed relationships, language capabilities/coverage, and diagnostics.
+- Separate language-adapter and framework-analyzer registries, a TypeScript/JavaScript adapter over the existing Compiler API parser, and Tree-sitter WASM syntax adapters for Python, Java, Go, and Rust.
+- A bounded, cancellable scan-to-IR pipeline with inventory-scoped reads, evidence-backed local/external/unresolved import outcomes, source-file cap coverage, and mixed-language fixtures/tests.
+- The Phase 8 analysis-engine audit and migration plan in [Analysis Engine](docs/ANALYSIS_ENGINE.md), with current adapter boundaries and integration status.
+
+### Limitations and follow-up
+
+- The new IR pipeline is not yet connected to the Electron analysis worker/session/IPC, Graphology construction, or renderer. The desktop product continues to use the legacy `AnalysisResult` workflow.
+- Framework analyzers, whole-program/type-checking semantics, PHP/C#/Ruby/C/C++ adapters, graph/renderer migration, accuracy evaluation, performance measurements, and Tree-sitter worker/package verification remain outstanding. Scanner labels alone are not parser support.
+
+### Verification
+
+- `npm test` passed: 41 Vitest files / 162 tests, 8 Angular spec files / 36 tests, the emitted Electron worker smoke test, and the desktop workflow integration.
+- `npm run typecheck`, `npm run build`, `npm run lint`, and `npm run format:check` passed. The production Angular build reports existing non-fatal bundle/style budget warnings.
+- The focused IR schema, scan-to-IR, Tree-sitter adapter, and TypeScript parser suite passed: 4 files / 23 tests. These tests exercise package adapters directly; the production worker/package path for Tree-sitter grammars remains a follow-up.
+
 ## [Unreleased] — Phase 5 explicit graph generation and complete-graph explorer (target v0.5.0)
 
 ### Added
