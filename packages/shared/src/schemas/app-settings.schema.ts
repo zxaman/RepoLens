@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const graphLayoutPreferenceSchema = z.enum([
   'architecture',
+  'clustered',
   'hierarchical',
   'dependencies',
   'application-flow',

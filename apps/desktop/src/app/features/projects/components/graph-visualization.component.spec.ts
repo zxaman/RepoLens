@@ -429,6 +429,53 @@ describe('graph visualization integrity and exports', () => {
     expect(document.height).toBeGreaterThan(0);
   });
 
+  it('exports collapsed module regions and aggregated actual links in the current-view SVG', () => {
+    const model = exportModel();
+    const document = createGraphSvgDocument(
+      {
+        ...model,
+        clusterRegions: [
+          {
+            rootNodeId: 'folder:src',
+            x1: -180,
+            y1: -70,
+            x2: -20,
+            y2: 60,
+            label: 'src/core/auth',
+            count: 12,
+            color: '#60a5fa',
+          },
+          {
+            rootNodeId: 'file:src/util.ts',
+            x1: 40,
+            y1: -70,
+            x2: 200,
+            y2: 60,
+            label: 'src/features/orders',
+            count: 8,
+            color: '#34d399',
+          },
+        ],
+        clusterLinks: [
+          {
+            sourceClusterId: 'folder:src',
+            targetClusterId: 'file:src/util.ts',
+            count: 3,
+            type: 'imports',
+            countsByType: { imports: 2, exports: 1 },
+          },
+        ],
+      },
+      true,
+      false,
+    );
+
+    expect(document.svg.match(/class="cluster-region"/g)).toHaveLength(2);
+    expect(document.svg.match(/class="cluster-relationship"/g)).toHaveLength(1);
+    expect(document.svg).toContain('src/core/auth · 12');
+    expect(document.svg).toContain('3 actual relationships (2 imports, 1 exports)');
+  });
+
   it('derives export positions when absent and rejects an empty graph', () => {
     const model = exportModel();
     const document = createGraphSvgDocument({ ...model, positions: new Map() }, false, false);

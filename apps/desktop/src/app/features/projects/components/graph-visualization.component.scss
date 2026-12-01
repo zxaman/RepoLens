@@ -69,6 +69,104 @@
   }
 }
 
+.module-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 0.55rem;
+}
+
+.module-card {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 0.55rem;
+  padding: 0.7rem;
+  border: 1px solid var(--rl-border);
+  border-radius: 0.55rem;
+  background: var(--rl-card);
+
+  &.collapsed {
+    border-color: color-mix(in srgb, var(--rl-primary) 58%, var(--rl-border));
+  }
+}
+
+.module-title {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0;
+  border: 0;
+  color: var(--rl-text);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--rl-primary);
+    outline-offset: 3px;
+  }
+
+  strong {
+    flex: 0 0 auto;
+    color: var(--rl-primary);
+    font-size: 0.83rem;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.module-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--rl-text);
+  font-family: var(--rl-font-mono);
+  font-size: 0.69rem;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.module-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+
+  span {
+    padding: 0.18rem 0.34rem;
+    border: 1px solid var(--rl-border);
+    border-radius: 999px;
+    color: var(--rl-secondary-text);
+    font-size: 0.61rem;
+    line-height: 1.25;
+  }
+}
+
+.module-filter-note {
+  margin: 0;
+  color: var(--rl-warning);
+  font-size: 0.63rem;
+  line-height: 1.4;
+}
+
+.module-card-actions {
+  padding-top: 0.2rem;
+
+  button {
+    flex: 1 1 auto;
+  }
+}
+
+.module-load-more {
+  justify-self: start;
+}
+
+.eyebrow {
+  color: var(--rl-primary);
+  font-size: 0.58rem;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
 .graph-load-progress {
   display: grid;
   gap: 0.35rem;
@@ -640,6 +738,8 @@
 }
 
 .graph-canvas {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: clamp(430px, 65vh, 760px);
   min-width: 0;
@@ -648,6 +748,14 @@
   border-radius: 0.6rem;
   background: var(--rl-background);
   touch-action: none;
+}
+
+.cluster-overlay {
+  position: absolute;
+  z-index: 3;
+  top: 1px;
+  left: 1px;
+  pointer-events: none;
 }
 
 .graph-explorer:fullscreen {

@@ -39,6 +39,11 @@ import {
 } from '@repolens/shared';
 import { GraphService } from '../services/graph.service';
 import {
+  countVisibleArchitectureEdges,
+  deriveArchitectureOverview,
+} from './graph-architecture.service';
+import type { ArchitectureCluster, ArchitectureClusterLink } from './graph-architecture.service';
+import {
   diagnoseGraphLayout,
   GRAPH_LAYOUT_MODES,
   prepareGraphLayout,
@@ -121,10 +126,31 @@ interface GraphLoadProgress {
   readonly edgesTotal: number;
 }
 
+export interface GraphExportClusterRegion {
+  readonly rootNodeId: string;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly label: string;
+  readonly count: number;
+  readonly color: string;
+}
+
+export interface GraphExportClusterLink {
+  readonly sourceClusterId: string;
+  readonly targetClusterId: string;
+  readonly count: number;
+  readonly type: GraphEdgeType;
+  readonly countsByType?: Readonly<Partial<Record<GraphEdgeType, number>>>;
+}
+
 export interface GraphExportModel {
   readonly nodes: readonly GraphNode[];
   readonly edges: readonly GraphEdge[];
   readonly positions: ReadonlyMap<string, GraphPoint>;
+  readonly clusterRegions?: readonly GraphExportClusterRegion[];
+  readonly clusterLinks?: readonly GraphExportClusterLink[];
 }
 
 export interface SvgGraphDocument {
@@ -161,10 +187,12 @@ export interface GraphRenderProjection {
 export interface CytoscapeElementOptions {
   readonly useCompoundHierarchy?: boolean;
   readonly representation?: 'architecture' | 'dependencies';
+  readonly groupCountsByNodeId?: ReadonlyMap<string, number>;
 }
 
 interface GraphViewSnapshot {
   readonly mode: ExplorerMode;
+  readonly layoutMode: GraphLayoutMode;
   readonly nodes: readonly GraphNode[];
   readonly edges: readonly GraphEdge[];
   readonly selectedNodeId: string | null;
@@ -175,6 +203,8 @@ interface GraphViewSnapshot {
   readonly searchHasMore: boolean;
   readonly activeSearchQuery: GraphNodeQuery | null;
   readonly activeCategory: GraphNodeType | null;
+  readonly collapsedClusterIds: readonly string[];
+  readonly moduleExplorerRootId: string | null;
   readonly neighborhoodNodesTruncated: boolean;
   readonly neighborhoodEdgesTruncated: boolean;
 }
@@ -184,6 +214,9 @@ interface RelationshipDetail {
   readonly direction: 'outgoing' | 'incoming';
   readonly otherNode: GraphNode;
 }
+
+type ClusterOverlayRegion = GraphExportClusterRegion;
+type ClusterOverlayLink = GraphExportClusterLink;
 
 /**
  * Bounded Cytoscape view of validated Graphology DTOs. The main process remains authoritative;
@@ -255,6 +288,14 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   readonly showAllLabels = signal(false);
   readonly neighborhoodOnly = signal(false);
   readonly layoutMode = signal<GraphLayoutMode>('architecture');
+  readonly architectureClusters = signal<readonly ArchitectureCluster[]>([]);
+  readonly visibleArchitectureClusters = computed(() =>
+    this.architectureClusters().slice(0, this.moduleListLimit()),
+  );
+  readonly moduleListLimit = signal(200);
+  readonly architectureClusterLinks = signal<readonly ArchitectureClusterLink[]>([]);
+  readonly collapsedClusterIds = signal<readonly string[]>([]);
+  readonly moduleExplorerRootId = signal<string | null>(null);
   readonly viewHistory = signal<readonly GraphViewSnapshot[]>([]);
   readonly canCollapse = computed(() => this.viewHistory().length > 0);
   readonly inspectorNodes = signal<readonly GraphNode[]>([]);
@@ -283,12 +324,98 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     );
     return GRAPH_EDGE_TYPES.map((type) => ({ type, count: counts.get(type) ?? 0 }));
   });
+  private readonly clusterExternalLinkCounts = computed(() => {
+    const counts = new Map<string, number>();
+    for (const link of this.architectureClusterLinks()) {
+      counts.set(link.sourceClusterId, (counts.get(link.sourceClusterId) ?? 0) + link.count);
+      counts.set(link.targetClusterId, (counts.get(link.targetClusterId) ?? 0) + link.count);
+    }
+    return counts;
+  });
+  private readonly visibleClusterOverlayLinks = computed(() => {
+    const collapsedRoots = this.activeCollapsedClusterIds();
+    if (collapsedRoots.size === 0 || this.neighborhoodOnly()) {
+      return [] as ClusterOverlayLink[];
+    }
+    const visibleClusterIds = new Set(
+      [...this.visibleGraphNodeIds()]
+        .map((nodeId) => this.viewClusterRootByNodeId.get(nodeId))
+        .filter((clusterId): clusterId is string => clusterId !== undefined),
+    );
+    const visibleNodeTypes = new Set(this.nodeTypeFilters());
+    const visibleEdgeTypes = new Set(this.edgeTypeFilters());
+    const countsByPair = new Map<
+      string,
+      {
+        readonly sourceClusterId: string;
+        readonly targetClusterId: string;
+        readonly countByType: Map<GraphEdgeType, number>;
+      }
+    >();
+    for (const edge of this.edges()) {
+      if (!visibleEdgeTypes.has(edge.type) || edge.type === 'contains') {
+        continue;
+      }
+      const source = this.masterNodeById.get(edge.sourceId);
+      const target = this.masterNodeById.get(edge.targetId);
+      if (
+        source === undefined ||
+        target === undefined ||
+        !visibleNodeTypes.has(source.type) ||
+        !visibleNodeTypes.has(target.type)
+      ) {
+        continue;
+      }
+      const sourceClusterId = this.viewClusterRootByNodeId.get(edge.sourceId);
+      const targetClusterId = this.viewClusterRootByNodeId.get(edge.targetId);
+      if (
+        sourceClusterId === undefined ||
+        targetClusterId === undefined ||
+        sourceClusterId === targetClusterId ||
+        (!collapsedRoots.has(sourceClusterId) && !collapsedRoots.has(targetClusterId)) ||
+        !visibleClusterIds.has(sourceClusterId) ||
+        !visibleClusterIds.has(targetClusterId)
+      ) {
+        continue;
+      }
+      const key = `${sourceClusterId}\u0000${targetClusterId}`;
+      const existing = countsByPair.get(key) ?? {
+        sourceClusterId,
+        targetClusterId,
+        countByType: new Map<GraphEdgeType, number>(),
+      };
+      existing.countByType.set(edge.type, (existing.countByType.get(edge.type) ?? 0) + 1);
+      countsByPair.set(key, existing);
+    }
+    return [...countsByPair.values()].map(({ sourceClusterId, targetClusterId, countByType }) => {
+      let count = 0;
+      let strongestType: GraphEdgeType = 'imports';
+      let strongestTypeCount = 0;
+      for (const [type, typeCount] of countByType) {
+        count += typeCount;
+        if (typeCount > strongestTypeCount) {
+          strongestType = type;
+          strongestTypeCount = typeCount;
+        }
+      }
+      return {
+        sourceClusterId,
+        targetClusterId,
+        count,
+        type: strongestType,
+        countsByType: Object.fromEntries(countByType) as Partial<Record<GraphEdgeType, number>>,
+      };
+    });
+  });
   private readonly visibleGraphNodeIds = computed(() => this.computeVisibleGraphNodeIds());
   private readonly visibleGraphNodeCount = computed(() => this.visibleGraphNodeIds().size);
   private readonly visibleGraphEdgeCount = computed(() => this.computeVisibleGraphEdgeCount());
 
   @ViewChild('graphCanvas', { static: true })
   private graphCanvas!: ElementRef<HTMLDivElement>;
+
+  @ViewChild('clusterOverlayCanvas', { static: true })
+  private clusterOverlayCanvas!: ElementRef<HTMLCanvasElement>;
 
   @ViewChild('graphFilters')
   private graphFilters?: ElementRef<HTMLDetailsElement>;
@@ -307,10 +434,15 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   private nodeElementIdByGraphId = new Map<string, string>();
   private edgeElementIdByGraphId = new Map<string, string>();
   private groupedCountByNodeId = new Map<string, number>();
+  private viewClusterRootByNodeId = new Map<string, string>();
   private masterNodeById = new Map<string, GraphNode>();
   private masterIncidentEdges = new Map<string, GraphEdge[]>();
   private resizeObserver: ResizeObserver | null = null;
   private layoutTimer: number | null = null;
+  private overlayFrame: number | null = null;
+  private clusterOverlayBoundsDirty = true;
+  private clusterOverlayRegions: readonly ClusterOverlayRegion[] = [];
+  private clusterOverlayRegionById = new Map<string, ClusterOverlayRegion>();
   private searchTimer: number | null = null;
   private destroyed = false;
   private searchRevision = 0;
@@ -329,7 +461,10 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   ngAfterViewInit(): void {
     if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.cy?.resize());
+      this.resizeObserver = new ResizeObserver(() => {
+        this.cy?.resize();
+        this.scheduleClusterOverlay();
+      });
       this.resizeObserver.observe(this.graphCanvas.nativeElement);
     }
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
@@ -350,6 +485,10 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (this.layoutTimer !== null) {
       window.clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
+    }
+    if (this.overlayFrame !== null) {
+      window.cancelAnimationFrame(this.overlayFrame);
+      this.overlayFrame = null;
     }
     this.destroyCytoscape();
   }
@@ -384,6 +523,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   async returnToOverview(): Promise<void> {
     this.layoutMode.set('architecture');
+    this.moduleExplorerRootId.set(null);
     this.viewHistory.set([]);
     this.searchResults.set([]);
     this.activeCategory.set(null);
@@ -401,6 +541,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   private restoreCompleteArchitecture(): void {
     this.mode.set('overview');
+    this.moduleExplorerRootId.set(null);
     this.activeCategory.set(null);
     this.activeSearchQuery = null;
     this.searchHasMore.set(false);
@@ -413,6 +554,18 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       this.masterEdges(),
       this.masterNodes().length > 0 ? 'success' : 'empty',
     );
+  }
+
+  private defaultCollapsedClusters(
+    clusters: readonly ArchitectureCluster[],
+    graphNodeCount: number,
+  ): readonly string[] {
+    if (graphNodeCount <= 160) {
+      return [];
+    }
+    return clusters
+      .filter((cluster) => cluster.totalCount > 1)
+      .map((cluster) => cluster.rootNodeId);
   }
 
   private async loadCompleteGraph(): Promise<void> {
@@ -498,10 +651,23 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
         );
       }
       this.validateGraphData(nodes, edges);
-      prepareGraphLayout(nodes, edges, 'architecture', { requireCompleteHierarchy: true });
+      const architecturePlan = prepareGraphLayout(nodes, edges, 'architecture', {
+        requireCompleteHierarchy: true,
+      });
       if (revision !== this.snapshotRevision || this.destroyed) {
         return;
       }
+      const overview = deriveArchitectureOverview(
+        nodes,
+        edges,
+        architecturePlan.parentByNodeId,
+        architecturePlan.rootByNodeId,
+      );
+      this.architectureClusters.set(overview.clusters);
+      this.moduleListLimit.set(200);
+      this.architectureClusterLinks.set(overview.links);
+      this.viewClusterRootByNodeId = new Map(overview.clusterIdByNodeId);
+      this.collapsedClusterIds.set(this.defaultCollapsedClusters(overview.clusters, nodes.length));
       this.masterNodes.set(nodes);
       this.masterEdges.set(edges);
       this.indexMasterGraph(nodes, edges);
@@ -903,6 +1069,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     }
     const snapshot = this.captureView();
     this.mode.set('neighborhood');
+    this.moduleExplorerRootId.set(null);
     this.searchResults.set([]);
     this.activeCategory.set(null);
     this.activeSearchQuery = null;
@@ -1108,6 +1275,117 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     return this.summary().metrics.nodesByType.find((entry) => entry.type === type)?.count ?? 0;
   }
 
+  clusterTypeCount(cluster: ArchitectureCluster, type: GraphNodeType): number {
+    return cluster.typeCounts.find((entry) => entry.type === type)?.count ?? 0;
+  }
+
+  clusterExternalRelationshipCount(clusterId: string): number {
+    return this.clusterExternalLinkCounts().get(clusterId) ?? 0;
+  }
+
+  showMoreArchitectureClusters(): void {
+    this.moduleListLimit.update((limit) =>
+      Math.min(this.architectureClusters().length, limit + 200),
+    );
+  }
+
+  focusCluster(clusterId: string): void {
+    if (this.masterNodeById.has(clusterId)) {
+      this.selectNodeById(clusterId);
+      this.focusNode(clusterId);
+    }
+  }
+
+  clusterIsCollapsed(clusterId: string): boolean {
+    return this.collapsedClusterIds().includes(clusterId);
+  }
+
+  clusterIsEffectivelyCollapsed(clusterId: string): boolean {
+    return this.activeCollapsedClusterIds().has(clusterId);
+  }
+
+  clusterIsExpandedByFilters(clusterId: string): boolean {
+    const root = this.masterNodeById.get(clusterId);
+    return (
+      this.clusterIsCollapsed(clusterId) &&
+      root !== undefined &&
+      !this.nodeTypeFilters().includes(root.type) &&
+      !this.clusterIsEffectivelyCollapsed(clusterId)
+    );
+  }
+
+  toggleCluster(clusterId: string): void {
+    const cluster = this.architectureClusters().find((entry) => entry.rootNodeId === clusterId);
+    if (cluster === undefined || this.mode() !== 'overview' || this.neighborhoodOnly()) {
+      return;
+    }
+    const current = new Set(this.collapsedClusterIds());
+    if (current.has(clusterId)) {
+      current.delete(clusterId);
+    } else {
+      current.add(clusterId);
+    }
+    this.collapsedClusterIds.set([...current]);
+    this.applyFilters();
+    this.scheduleClusterOverlay();
+  }
+
+  expandAllClusters(): void {
+    if (this.neighborhoodOnly()) {
+      return;
+    }
+    this.collapsedClusterIds.set([]);
+    this.applyFilters();
+    this.scheduleClusterOverlay();
+  }
+
+  collapseAllClusters(): void {
+    if (this.neighborhoodOnly()) {
+      return;
+    }
+    this.collapsedClusterIds.set(this.architectureClusters().map((cluster) => cluster.rootNodeId));
+    this.applyFilters();
+    this.scheduleClusterOverlay();
+  }
+
+  openModule(clusterId: string): void {
+    if (!this.masterGraphLoaded()) {
+      return;
+    }
+    const cluster = this.architectureClusters().find((entry) => entry.rootNodeId === clusterId);
+    if (cluster === undefined) {
+      return;
+    }
+    const layout = prepareGraphLayout(this.masterNodes(), this.masterEdges(), 'architecture');
+    const scope = buildSelectedGraphScope(
+      this.masterNodes(),
+      this.masterEdges(),
+      cluster.rootNodeId,
+      layout.parentByNodeId,
+    );
+    if (scope.nodes.length === 0) {
+      return;
+    }
+    this.showLocalNeighborhood(cluster.rootNodeId, scope);
+    this.layoutMode.set('clustered');
+    this.moduleExplorerRootId.set(cluster.rootNodeId);
+  }
+
+  moduleExplorerLabel(): string {
+    const rootId = this.moduleExplorerRootId();
+    return (
+      this.architectureClusters().find((cluster) => cluster.rootNodeId === rootId)?.label ??
+      this.selectedNode()?.name ??
+      'Selected module'
+    );
+  }
+
+  moduleExplorerTypeCount(type: GraphNodeType): number {
+    const rootId = this.moduleExplorerRootId();
+    const cluster = this.architectureClusters().find((entry) => entry.rootNodeId === rootId);
+    return cluster === undefined ? 0 : this.clusterTypeCount(cluster, type);
+  }
+
   edgeTypeCount(type: GraphEdgeType): number {
     return this.summary().metrics.edgesByType.find((entry) => entry.type === type)?.count ?? 0;
   }
@@ -1177,6 +1455,11 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.hoveredNode.set(null);
     this.sourceFileError.set('');
     this.cy?.elements().removeClass('selected neighbor-highlight dimmed outside-neighborhood');
+    if (this.cy !== null) {
+      this.labelZoomBand = null;
+      this.updateZoomAwareLabels(this.cy);
+      this.scheduleClusterOverlay(true);
+    }
   }
 
   focusSelected(): void {
@@ -1202,18 +1485,73 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     return this.visibleGraphNodeCount();
   }
 
+  representedNodeCount(): number {
+    const visibleIds = this.visibleGraphNodeIds();
+    const visibleTypes = new Set(this.nodeTypeFilters());
+    let represented = visibleIds.size;
+    const collapsedRoots = this.activeCollapsedClusterIds();
+    if (collapsedRoots.size === 0) {
+      return represented;
+    }
+    for (const cluster of this.architectureClusters()) {
+      if (!collapsedRoots.has(cluster.rootNodeId)) {
+        continue;
+      }
+      const root = this.masterNodeById.get(cluster.rootNodeId);
+      if (root === undefined || !visibleIds.has(root.id)) {
+        continue;
+      }
+      represented += cluster.nodeIds.filter((id) => {
+        if (id === root.id) {
+          return false;
+        }
+        const node = this.masterNodeById.get(id);
+        return node !== undefined && visibleTypes.has(node.type);
+      }).length;
+    }
+    return represented;
+  }
+
   visibleEdgeCount(): number {
     return this.visibleGraphEdgeCount();
   }
 
+  private activeCollapsedClusterIds(): ReadonlySet<string> {
+    if (
+      this.layoutMode() !== 'architecture' ||
+      this.mode() !== 'overview' ||
+      this.neighborhoodOnly()
+    ) {
+      return new Set();
+    }
+    const visibleTypes = new Set(this.nodeTypeFilters());
+    return new Set(
+      this.collapsedClusterIds().filter((rootId) => {
+        const root = this.masterNodeById.get(rootId);
+        return root !== undefined && visibleTypes.has(root.type);
+      }),
+    );
+  }
+
   private computeVisibleGraphNodeIds(): ReadonlySet<string> {
+    const visibleTypes = new Set(this.nodeTypeFilters());
+    const collapsedRoots = this.activeCollapsedClusterIds();
     const visibleIds = new Set(
       this.nodes()
-        .filter(
-          (node) =>
-            this.nodeTypeFilters().includes(node.type) &&
-            (this.layoutMode() !== 'dependencies' || node.type === 'file'),
-        )
+        .filter((node) => {
+          if (
+            !visibleTypes.has(node.type) ||
+            (this.layoutMode() === 'dependencies' && node.type !== 'file')
+          ) {
+            return false;
+          }
+          const clusterRootId = this.viewClusterRootByNodeId.get(node.id);
+          return (
+            clusterRootId === undefined ||
+            !collapsedRoots.has(clusterRootId) ||
+            node.id === clusterRootId
+          );
+        })
         .map((node) => node.id),
     );
     if (!this.neighborhoodOnly()) {
@@ -1243,21 +1581,28 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   private computeVisibleGraphEdgeCount(): number {
     const visibleNodeIds = this.visibleGraphNodeIds();
-    const visibleEdgeTypes = new Set(this.edgeTypeFilters());
+    const visibleClusterIds = new Set(
+      [...visibleNodeIds]
+        .map((nodeId) => this.viewClusterRootByNodeId.get(nodeId))
+        .filter((clusterId): clusterId is string => clusterId !== undefined),
+    );
     const selectedNodeId = this.neighborhoodOnly() ? this.selectedNode()?.id : undefined;
     const selectedEdgeId =
       this.neighborhoodOnly() && selectedNodeId === undefined ? this.selectedEdge()?.id : undefined;
-    return this.edges().filter(
-      (edge) =>
-        visibleEdgeTypes.has(edge.type) &&
-        (this.layoutMode() !== 'dependencies' || edge.type === 'imports') &&
-        visibleNodeIds.has(edge.sourceId) &&
-        visibleNodeIds.has(edge.targetId) &&
-        (selectedNodeId === undefined ||
-          edge.sourceId === selectedNodeId ||
-          edge.targetId === selectedNodeId) &&
-        (selectedEdgeId === undefined || edge.id === selectedEdgeId),
-    ).length;
+    return countVisibleArchitectureEdges({
+      edges: this.edges(),
+      nodeById: this.masterNodeById,
+      visibleNodeTypes: new Set(this.nodeTypeFilters()),
+      visibleNodeIds,
+      visibleClusterIds,
+      clusterIdByNodeId: this.viewClusterRootByNodeId,
+      collapsedClusterIds: this.activeCollapsedClusterIds(),
+      visibleEdgeTypes: new Set(this.edgeTypeFilters()),
+      dependencyNetwork: this.layoutMode() === 'dependencies',
+      neighborhoodOnly: this.neighborhoodOnly(),
+      ...(selectedNodeId === undefined ? {} : { selectedNodeId }),
+      ...(selectedEdgeId === undefined ? {} : { selectedEdgeId }),
+    });
   }
 
   graphLoadPercent(): number {
@@ -1275,8 +1620,8 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     }
     const renderingNote =
       nodeCount > 2_500
-        ? 'Complete Architecture uses deterministic spread positions above 2,500 nodes; every validated node and relationship remains rendered and searchable.'
-        : 'Complete Architecture uses background fCoSE through 2,500 nodes; larger projects keep every validated node and relationship and switch to deterministic positions.';
+        ? 'Complete Architecture and Clustered Architecture use deterministic path-module positions at every size; the optional worker-backed Force-Directed layout also uses deterministic positions above 2,500 nodes.'
+        : 'Complete Architecture and Clustered Architecture use a deterministic evidence-based module layout. The optional Force-Directed layout runs worker-backed fCoSE through 2,500 nodes.';
     return `Large graph: ${nodeCount.toLocaleString()} nodes and ${edgeCount.toLocaleString()} relationships are retained. Rendering and export can take longer in the desktop renderer. ${renderingNote} Use filters or focused scopes only for presentation; the complete graph remains available.`;
   }
 
@@ -1324,6 +1669,14 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     const layout = value as GraphLayoutMode;
     const previous = this.layoutMode();
     this.layoutMode.set(layout);
+    if (layout === 'clustered') {
+      this.collapsedClusterIds.set([]);
+    } else if (layout === 'architecture' && previous === 'clustered') {
+      this.collapsedClusterIds.set(
+        this.defaultCollapsedClusters(this.architectureClusters(), this.masterNodes().length),
+      );
+    }
+    this.moduleExplorerRootId.set(null);
     const representationChanged =
       previous === 'dependencies' ||
       layout === 'dependencies' ||
@@ -1342,8 +1695,10 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
         this.selectEdgeById(selectedEdgeId);
       }
     } else {
+      this.applyFilters();
       this.scheduleLayout(true);
     }
+    this.scheduleClusterOverlay();
     void this.settingsService
       .update({ ...this.settingsService.settings(), defaultGraphLayout: layout })
       .catch(() => undefined);
@@ -1513,7 +1868,21 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       );
       const nodes = this.nodes().filter((node) => visibleNodeIds.has(node.id));
       const edges = this.edges().filter((edge) => visibleEdgeIds.has(edge.id));
-      return { nodes, edges, positions };
+      const includeClusterOverlay =
+        this.mode() === 'overview' &&
+        this.layoutMode() === 'architecture' &&
+        this.clusterOverlayRegions.length > 0;
+      return {
+        nodes,
+        edges,
+        positions,
+        ...(includeClusterOverlay
+          ? {
+              clusterRegions: this.clusterOverlayRegions,
+              clusterLinks: this.visibleClusterOverlayLinks(),
+            }
+          : {}),
+      };
     }
 
     if (!this.masterGraphLoaded()) {
@@ -1524,7 +1893,9 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     const positions = new Map<string, GraphPoint>();
     if (
       this.mode() === 'overview' &&
-      (this.layoutMode() === 'architecture' || this.layoutMode() === 'hierarchical') &&
+      (this.layoutMode() === 'architecture' ||
+        this.layoutMode() === 'clustered' ||
+        this.layoutMode() === 'hierarchical') &&
       this.cy !== null &&
       this.cy.nodes().length === nodes.length
     ) {
@@ -1564,7 +1935,9 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   setNeighborhoodOnly(checked: boolean): void {
     this.neighborhoodOnly.set(checked);
+    this.applyClusterVisibility();
     this.applyNeighborhoodOnly();
+    this.scheduleClusterOverlay(true);
   }
 
   pathForNode(node: GraphNode): string {
@@ -1886,6 +2259,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   private captureView(): GraphViewSnapshot {
     return {
       mode: this.mode(),
+      layoutMode: this.layoutMode(),
       nodes: this.nodes(),
       edges: this.edges(),
       selectedNodeId: this.selectedNode()?.id ?? null,
@@ -1896,6 +2270,8 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       searchHasMore: this.searchHasMore(),
       activeSearchQuery: this.activeSearchQuery,
       activeCategory: this.activeCategory(),
+      collapsedClusterIds: this.collapsedClusterIds(),
+      moduleExplorerRootId: this.moduleExplorerRootId(),
       neighborhoodNodesTruncated: this.neighborhoodNodesTruncated(),
       neighborhoodEdgesTruncated: this.neighborhoodEdgesTruncated(),
     };
@@ -1916,6 +2292,9 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     this.neighborhoodLoading.set(false);
     this.queryError.set('');
     this.mode.set(snapshot.mode);
+    this.layoutMode.set(snapshot.layoutMode);
+    this.collapsedClusterIds.set(snapshot.collapsedClusterIds);
+    this.moduleExplorerRootId.set(snapshot.moduleExplorerRootId);
     this.searchResults.set(snapshot.searchResults);
     this.searchTotal.set(snapshot.searchTotal);
     this.searchLoaded.set(snapshot.searchLoaded);
@@ -2001,10 +2380,19 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
   ): void {
     this.validateGraphData(nodes, edges);
     const architecturePlan = prepareGraphLayout(nodes, edges, 'architecture');
+    const viewOverview = deriveArchitectureOverview(
+      nodes,
+      edges,
+      architecturePlan.parentByNodeId,
+      architecturePlan.rootByNodeId,
+    );
+    const groupCountsByNodeId = new Map(
+      viewOverview.clusters.map((cluster) => [cluster.rootNodeId, cluster.totalCount]),
+    );
     const layoutMode = this.layoutMode();
     const projection = projectGraphRepresentation(nodes, edges, layoutMode);
     const initialLayout =
-      layoutMode === 'architecture'
+      layoutMode === 'architecture' || layoutMode === 'clustered'
         ? architecturePlan
         : prepareGraphLayout(projection.nodes, projection.edges, layoutMode);
 
@@ -2026,10 +2414,12 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       return;
     }
 
-    this.groupedCountByNodeId = new Map(initialLayout.groupedCountByNodeId);
+    this.groupedCountByNodeId = groupCountsByNodeId;
+    this.viewClusterRootByNodeId = new Map(viewOverview.clusterIdByNodeId);
     const bundle = createCytoscapeElements(projection.nodes, projection.edges, initialLayout, {
       useCompoundHierarchy: usesCompoundHierarchy(layoutMode),
       representation: layoutMode === 'dependencies' ? 'dependencies' : 'architecture',
+      groupCountsByNodeId,
     });
     this.nodeElementIdByGraphId = new Map(bundle.nodeElementIdByGraphId);
     this.edgeElementIdByGraphId = new Map(bundle.edgeElementIdByGraphId);
@@ -2062,7 +2452,18 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     if (cy === null) {
       return;
     }
-    cy.on('zoom', () => this.updateZoomAwareLabels(cy));
+    cy.on('pan', () => {
+      this.scheduleClusterOverlay();
+    });
+    cy.on('zoom', () => {
+      this.updateZoomAwareLabels(cy);
+      this.scheduleClusterOverlay();
+    });
+    cy.on('dragfree', 'node', () => {
+      this.labelZoomBand = null;
+      this.updateZoomAwareLabels(cy);
+      this.scheduleClusterOverlay(true);
+    });
     cy.on('tap', 'node', (event) => {
       const graphId = event.target.data('graphId');
       if (typeof graphId === 'string') {
@@ -2114,7 +2515,307 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     cy.edges().forEach((edge) => {
       edge.toggleClass('filtered-out', !visibleEdgeTypes.has(edge.data('type') as GraphEdgeType));
     });
+    this.applyClusterVisibility();
     this.applyNeighborhoodOnly();
+    this.labelZoomBand = null;
+    this.updateZoomAwareLabels(cy);
+    this.scheduleClusterOverlay(true);
+  }
+
+  private applyClusterVisibility(): void {
+    const cy = this.cy;
+    if (cy === null) {
+      return;
+    }
+    const collapsedRoots = this.activeCollapsedClusterIds();
+    cy.nodes().forEach((node) => {
+      const graphId = node.data('graphId');
+      const rootId =
+        typeof graphId === 'string' ? this.viewClusterRootByNodeId.get(graphId) : undefined;
+      node.toggleClass(
+        'collapsed-out',
+        rootId !== undefined && collapsedRoots.has(rootId) && graphId !== rootId,
+      );
+    });
+    cy.edges().forEach((edge) => {
+      const sourceId = edge.source().data('graphId');
+      const targetId = edge.target().data('graphId');
+      const sourceRoot =
+        typeof sourceId === 'string' ? this.viewClusterRootByNodeId.get(sourceId) : undefined;
+      const targetRoot =
+        typeof targetId === 'string' ? this.viewClusterRootByNodeId.get(targetId) : undefined;
+      const edgeType = edge.data('type') as GraphEdgeType;
+      const hiddenEndpoint =
+        (sourceRoot !== undefined && collapsedRoots.has(sourceRoot) && sourceId !== sourceRoot) ||
+        (targetRoot !== undefined && collapsedRoots.has(targetRoot) && targetId !== targetRoot);
+      const replacedByClusterLink =
+        !this.neighborhoodOnly() &&
+        edgeType !== 'contains' &&
+        sourceRoot !== undefined &&
+        targetRoot !== undefined &&
+        sourceRoot !== targetRoot &&
+        (collapsedRoots.has(sourceRoot) || collapsedRoots.has(targetRoot));
+      edge.toggleClass('collapsed-out', hiddenEndpoint || replacedByClusterLink);
+    });
+  }
+
+  private scheduleClusterOverlay(rebuildBounds = false): void {
+    if (rebuildBounds) {
+      this.clusterOverlayBoundsDirty = true;
+    }
+    if (this.overlayFrame !== null || this.destroyed) {
+      return;
+    }
+    this.overlayFrame = window.requestAnimationFrame(() => {
+      this.overlayFrame = null;
+      this.drawClusterOverlay();
+    });
+  }
+
+  private drawClusterOverlay(): void {
+    const canvas = this.clusterOverlayCanvas?.nativeElement;
+    if (canvas === undefined || typeof window.CanvasRenderingContext2D === 'undefined') {
+      return;
+    }
+    const width = this.graphCanvas.nativeElement.clientWidth;
+    const height = this.graphCanvas.nativeElement.clientHeight;
+    const pixelRatio = Math.max(1, window.devicePixelRatio || 1);
+    const pixelWidth = Math.max(1, Math.round(width * pixelRatio));
+    const pixelHeight = Math.max(1, Math.round(height * pixelRatio));
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
+    const context = canvas.getContext('2d');
+    if (context === null) {
+      return;
+    }
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    const cy = this.cy;
+    if (
+      cy === null ||
+      this.mode() !== 'overview' ||
+      (this.layoutMode() !== 'architecture' && this.layoutMode() !== 'clustered')
+    ) {
+      this.clusterOverlayRegions = [];
+      this.clusterOverlayRegionById.clear();
+      return;
+    }
+
+    if (this.clusterOverlayBoundsDirty) {
+      const boundsByCluster = new Map<
+        string,
+        { minX: number; minY: number; maxX: number; maxY: number }
+      >();
+      const clusterById = new Map(
+        this.architectureClusters().map((cluster) => [cluster.rootNodeId, cluster]),
+      );
+      cy.nodes(':visible').forEach((node) => {
+        const graphId = node.data('graphId');
+        const clusterId =
+          typeof graphId === 'string' ? this.viewClusterRootByNodeId.get(graphId) : undefined;
+        if (clusterId === undefined || !clusterById.has(clusterId)) {
+          return;
+        }
+        const bounds = node.boundingBox({ includeLabels: false, includeEdges: false });
+        const current = boundsByCluster.get(clusterId) ?? {
+          minX: Number.POSITIVE_INFINITY,
+          minY: Number.POSITIVE_INFINITY,
+          maxX: Number.NEGATIVE_INFINITY,
+          maxY: Number.NEGATIVE_INFINITY,
+        };
+        current.minX = Math.min(current.minX, bounds.x1);
+        current.minY = Math.min(current.minY, bounds.y1);
+        current.maxX = Math.max(current.maxX, bounds.x2);
+        current.maxY = Math.max(current.maxY, bounds.y2);
+        boundsByCluster.set(clusterId, current);
+      });
+      this.clusterOverlayRegions = [...boundsByCluster.entries()]
+        .map(([rootNodeId, bounds]): ClusterOverlayRegion | null => {
+          const cluster = clusterById.get(rootNodeId);
+          const rootElementId = this.nodeElementIdByGraphId.get(rootNodeId);
+          const rootElement = rootElementId === undefined ? null : cy.getElementById(rootElementId);
+          if (
+            cluster === undefined ||
+            rootElement === null ||
+            rootElement.length === 0 ||
+            !Number.isFinite(bounds.minX) ||
+            !Number.isFinite(bounds.minY)
+          ) {
+            return null;
+          }
+          return {
+            rootNodeId,
+            x1: bounds.minX,
+            y1: bounds.minY,
+            x2: bounds.maxX,
+            y2: bounds.maxY,
+            label: cluster.label,
+            count: cluster.totalCount,
+            color: String(rootElement.data('color') ?? '#60a5fa'),
+          };
+        })
+        .filter((region): region is ClusterOverlayRegion => region !== null);
+      this.clusterOverlayRegionById = new Map(
+        this.clusterOverlayRegions.map((region) => [region.rootNodeId, region]),
+      );
+      this.clusterOverlayBoundsDirty = false;
+    }
+
+    const zoom = cy.zoom();
+    const pan = cy.pan();
+    const toScreenX = (x: number): number => x * zoom + pan.x;
+    const toScreenY = (y: number): number => y * zoom + pan.y;
+    const regionById = this.clusterOverlayRegionById;
+    for (const region of this.clusterOverlayRegions) {
+      const padding = Math.max(10, Math.min(28, 18 * zoom));
+      const x1 = toScreenX(region.x1) - padding;
+      const y1 = toScreenY(region.y1) - padding - 17;
+      const x2 = toScreenX(region.x2) + padding;
+      const y2 = toScreenY(region.y2) + padding;
+      if (x2 < -80 || y2 < -30 || x1 > width + 80 || y1 > height + 30) {
+        continue;
+      }
+      drawRoundedOutline(context, x1, y1, x2 - x1, y2 - y1, 18);
+      context.fillStyle = colorWithAlpha(region.color, 0.045);
+      context.fill();
+      context.strokeStyle = colorWithAlpha(region.color, 0.3);
+      context.lineWidth = 1;
+      context.stroke();
+    }
+
+    let linkIndex = 0;
+    for (const link of this.visibleClusterOverlayLinks()) {
+      const source = regionById.get(link.sourceClusterId);
+      const target = regionById.get(link.targetClusterId);
+      if (source === undefined || target === undefined) {
+        continue;
+      }
+      const startX = toScreenX((source.x1 + source.x2) / 2);
+      const startY = toScreenY((source.y1 + source.y2) / 2);
+      const endX = toScreenX((target.x1 + target.x2) / 2);
+      const endY = toScreenY((target.y1 + target.y2) / 2);
+      if (
+        (startX < -100 && endX < -100) ||
+        (startX > width + 100 && endX > width + 100) ||
+        (startY < -100 && endY < -100) ||
+        (startY > height + 100 && endY > height + 100)
+      ) {
+        continue;
+      }
+      const dx = endX - startX;
+      const dy = endY - startY;
+      const length = Math.max(1, Math.hypot(dx, dy));
+      const curve = 24 + (linkIndex % 3) * 10;
+      const controlX = (startX + endX) / 2 - (dy / length) * curve;
+      const controlY = (startY + endY) / 2 + (dx / length) * curve;
+      context.beginPath();
+      context.moveTo(startX, startY);
+      context.quadraticCurveTo(controlX, controlY, endX, endY);
+      context.strokeStyle = colorWithAlpha(edgeColor(link.type), 0.38);
+      context.lineWidth = Math.min(4, 1.2 + Math.log2(link.count + 1) * 0.55);
+      context.stroke();
+      drawCanvasArrow(context, controlX, controlY, endX, endY, context.strokeStyle);
+      if (zoom >= 0.38) {
+        context.font = '600 10px Inter, system-ui, sans-serif';
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        context.fillStyle = colorWithAlpha(themeColor('--rl-background', '#111827'), 0.9);
+        context.fillRect((startX + endX) / 2 - 13, (startY + endY) / 2 - 8, 26, 16);
+        context.fillStyle = themeColor('--rl-secondary-text', '#9ca3af');
+        context.fillText(String(link.count), (startX + endX) / 2, (startY + endY) / 2);
+      }
+      linkIndex += 1;
+    }
+
+    if (zoom >= 0.28) {
+      context.font = '650 11px Inter, system-ui, sans-serif';
+      context.textAlign = 'left';
+      context.textBaseline = 'middle';
+      const labelCells = new Map<
+        string,
+        Array<{ x1: number; y1: number; x2: number; y2: number }>
+      >();
+      const cellSize = 128;
+      let labelsDrawn = 0;
+      for (const region of this.clusterOverlayRegions) {
+        if (labelsDrawn >= 180) {
+          break;
+        }
+        const centerX = toScreenX((region.x1 + region.x2) / 2);
+        const y = toScreenY(region.y1) - Math.max(10, Math.min(18, 11 * zoom));
+        if (centerX < -100 || centerX > width + 100 || y < -18 || y > height + 18) {
+          continue;
+        }
+        const clusterWidth = Math.max(0, (region.x2 - region.x1) * zoom);
+        const maximumTextWidth = Math.max(80, Math.min(320, width * 0.42, clusterWidth + 24));
+        const countSuffix = ` · ${region.count.toLocaleString()}`;
+        let pathLabel = region.label;
+        const segments = pathLabel.split('/');
+        while (
+          segments.length > 1 &&
+          context.measureText(`${pathLabel}${countSuffix}`).width > maximumTextWidth
+        ) {
+          segments.shift();
+          pathLabel = `…/${segments.join('/')}`;
+        }
+        let label = `${pathLabel}${countSuffix}`;
+        if (context.measureText(label).width > maximumTextWidth) {
+          while (
+            pathLabel.length > 4 &&
+            context.measureText(`${pathLabel}…${countSuffix}`).width > maximumTextWidth
+          ) {
+            pathLabel = pathLabel.slice(0, -1);
+          }
+          label = `${pathLabel}…${countSuffix}`;
+        }
+        const textWidth = Math.min(maximumTextWidth, context.measureText(label).width + 12);
+        const rect = {
+          x1: centerX - textWidth / 2,
+          y1: y - 9,
+          x2: centerX + textWidth / 2,
+          y2: y + 9,
+        };
+        const minCellX = Math.floor(rect.x1 / cellSize);
+        const maxCellX = Math.floor(rect.x2 / cellSize);
+        const minCellY = Math.floor(rect.y1 / cellSize);
+        const maxCellY = Math.floor(rect.y2 / cellSize);
+        let overlaps = false;
+        for (let x = minCellX; x <= maxCellX && !overlaps; x += 1) {
+          for (let cellY = minCellY; cellY <= maxCellY && !overlaps; cellY += 1) {
+            for (const existing of labelCells.get(`${x}:${cellY}`) ?? []) {
+              if (
+                existing.x1 < rect.x2 &&
+                existing.x2 > rect.x1 &&
+                existing.y1 < rect.y2 &&
+                existing.y2 > rect.y1
+              ) {
+                overlaps = true;
+                break;
+              }
+            }
+          }
+        }
+        if (overlaps) {
+          continue;
+        }
+        for (let x = minCellX; x <= maxCellX; x += 1) {
+          for (let cellY = minCellY; cellY <= maxCellY; cellY += 1) {
+            const cell = labelCells.get(`${x}:${cellY}`) ?? [];
+            cell.push(rect);
+            labelCells.set(`${x}:${cellY}`, cell);
+          }
+        }
+        context.fillStyle = colorWithAlpha(themeColor('--rl-background', '#111827'), 0.88);
+        context.fillRect(rect.x1, rect.y1, textWidth, 18);
+        context.fillStyle = themeColor('--rl-text', '#f3f4f6');
+        context.fillText(label, rect.x1 + 6, y, Math.max(20, textWidth - 12));
+        labelsDrawn += 1;
+      }
+    }
   }
 
   private applyNeighborhoodOnly(): void {
@@ -2166,6 +2867,9 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     neighborhood.addClass('neighbor-highlight');
     cy.elements().not(node.union(neighborhood)).addClass('dimmed');
     this.applyNeighborhoodOnly();
+    this.labelZoomBand = null;
+    this.updateZoomAwareLabels(cy);
+    this.scheduleClusterOverlay(true);
   }
 
   private highlightEdge(graphId: string): void {
@@ -2184,6 +2888,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
     neighborhood.addClass('neighbor-highlight');
     cy.elements().not(edge.union(neighborhood)).addClass('dimmed');
     this.applyNeighborhoodOnly();
+    this.scheduleClusterOverlay(true);
   }
 
   private focusNode(graphId: string): void {
@@ -2230,12 +2935,119 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
       return;
     }
     this.labelZoomBand = band;
-    const label = this.showAllLabels() || band === 'high' ? 'data(label)' : 'data(shortLabel)';
-    const stylesheet = cy.style();
-    if (stylesheet === undefined) {
-      return;
+    const visibleNodes = cy.nodes(':visible').toArray();
+    const showEveryLabel = this.showAllLabels() || visibleNodes.length <= 90;
+    const selectedId = this.selectedNode()?.id;
+    const selectedNeighbors = new Set<string>();
+    if (selectedId !== undefined) {
+      selectedNeighbors.add(selectedId);
+      const elementId = this.nodeElementIdByGraphId.get(selectedId);
+      if (elementId !== undefined) {
+        cy.getElementById(elementId)
+          .neighborhood()
+          .nodes()
+          .forEach((neighbor) => {
+            const graphId = neighbor.data('graphId');
+            if (typeof graphId === 'string') {
+              selectedNeighbors.add(graphId);
+            }
+          });
+      }
     }
-    stylesheet.selector('node').style({ label }).update();
+    const candidates = visibleNodes
+      .filter((node) => {
+        const graphId = node.data('graphId');
+        const isClusterRoot =
+          typeof graphId === 'string' && this.viewClusterRootByNodeId.get(graphId) === graphId;
+        const type = node.data('type') as GraphNodeType;
+        if (showEveryLabel || selectedNeighbors.has(String(graphId))) {
+          return true;
+        }
+        if (band === 'low') {
+          return isClusterRoot || type === 'project';
+        }
+        if (band === 'medium') {
+          return isClusterRoot || type === 'folder' || type === 'service' || type === 'component';
+        }
+        return visibleNodes.length <= 700 || isClusterRoot || type === 'folder';
+      })
+      .sort((left, right) => {
+        const leftId = String(left.data('graphId'));
+        const rightId = String(right.data('graphId'));
+        const leftSelected = selectedNeighbors.has(leftId) ? 1 : 0;
+        const rightSelected = selectedNeighbors.has(rightId) ? 1 : 0;
+        if (leftSelected !== rightSelected) {
+          return rightSelected - leftSelected;
+        }
+        const leftRoot = this.viewClusterRootByNodeId.get(leftId) === leftId ? 1 : 0;
+        const rightRoot = this.viewClusterRootByNodeId.get(rightId) === rightId ? 1 : 0;
+        return rightRoot - leftRoot || right.degree(false) - left.degree(false);
+      });
+
+    const cells = new Map<string, Array<{ x1: number; y1: number; x2: number; y2: number }>>();
+    const cellSize = 128;
+    const visibleLabels = new Map<string, string>();
+    for (const node of candidates) {
+      const graphId = node.data('graphId');
+      if (typeof graphId !== 'string') {
+        continue;
+      }
+      const fullLabel = String(node.data('label') ?? '');
+      const compactLabel = String(node.data('shortLabel') ?? fullLabel);
+      const label = this.showAllLabels() || band === 'high' ? fullLabel : compactLabel;
+      if (label.length === 0) {
+        continue;
+      }
+      const position = node.renderedPosition();
+      const width = Math.min(260, Math.max(28, label.length * 6.7));
+      const height = 18;
+      const nodeHeight = node.renderedHeight();
+      const rect = {
+        x1: position.x - width / 2,
+        y1: position.y + nodeHeight / 2 + 2,
+        x2: position.x + width / 2,
+        y2: position.y + nodeHeight / 2 + height + 2,
+      };
+      const minCellX = Math.floor(rect.x1 / cellSize);
+      const maxCellX = Math.floor(rect.x2 / cellSize);
+      const minCellY = Math.floor(rect.y1 / cellSize);
+      const maxCellY = Math.floor(rect.y2 / cellSize);
+      let collides = false;
+      for (let x = minCellX; x <= maxCellX && !collides; x += 1) {
+        for (let y = minCellY; y <= maxCellY && !collides; y += 1) {
+          for (const existing of cells.get(`${x}:${y}`) ?? []) {
+            if (
+              existing.x1 < rect.x2 &&
+              existing.x2 > rect.x1 &&
+              existing.y1 < rect.y2 &&
+              existing.y2 > rect.y1
+            ) {
+              collides = true;
+              break;
+            }
+          }
+        }
+      }
+      const isSelected = selectedNeighbors.has(graphId);
+      if (collides && !isSelected) {
+        continue;
+      }
+      visibleLabels.set(graphId, label);
+      for (let x = minCellX; x <= maxCellX; x += 1) {
+        for (let y = minCellY; y <= maxCellY; y += 1) {
+          const cell = cells.get(`${x}:${y}`) ?? [];
+          cell.push(rect);
+          cells.set(`${x}:${y}`, cell);
+        }
+      }
+    }
+    cy.nodes().forEach((node) => {
+      const graphId = node.data('graphId');
+      const label = typeof graphId === 'string' ? (visibleLabels.get(graphId) ?? '') : '';
+      if (node.data('displayLabel') !== label) {
+        node.data('displayLabel', label);
+      }
+    });
   }
 
   private scheduleLayout(fit: boolean): void {
@@ -2271,6 +3083,7 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
           if (fit) {
             this.fitGraph();
           }
+          this.scheduleClusterOverlay(true);
           if (isDevMode() && cy.container() !== null) {
             this.logLayoutDiagnostics(cy);
           }
@@ -2713,6 +3526,22 @@ export class GraphVisualizationComponent implements AfterViewInit, OnDestroy {
 
   private destroyCytoscape(): void {
     this.layoutRevision += 1;
+    this.clusterOverlayBoundsDirty = true;
+    this.clusterOverlayRegions = [];
+    this.clusterOverlayRegionById.clear();
+    if (this.overlayFrame !== null) {
+      window.cancelAnimationFrame(this.overlayFrame);
+      this.overlayFrame = null;
+    }
+    const overlayCanvas = this.clusterOverlayCanvas?.nativeElement;
+    if (
+      overlayCanvas !== undefined &&
+      typeof window !== 'undefined' &&
+      typeof window.CanvasRenderingContext2D !== 'undefined'
+    ) {
+      const overlayContext = overlayCanvas.getContext('2d');
+      overlayContext?.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    }
     if (this.layoutTimer !== null) {
       window.clearTimeout(this.layoutTimer);
       this.layoutTimer = null;
@@ -2766,6 +3595,12 @@ export function createGraphSvgDocument(
     maxX = Math.max(maxX, point.x);
     maxY = Math.max(maxY, point.y);
   }
+  for (const region of model.clusterRegions ?? []) {
+    minX = Math.min(minX, region.x1 - 24);
+    minY = Math.min(minY, region.y1 - 42);
+    maxX = Math.max(maxX, region.x2 + 24);
+    maxY = Math.max(maxY, region.y2 + 24);
+  }
   for (const node of model.nodes) {
     if (!showLabels && node.type !== 'project' && node.type !== 'folder') {
       continue;
@@ -2787,6 +3622,43 @@ export function createGraphSvgDocument(
     (type) =>
       `<marker id="arrow-${type}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${escapeXml(edgeColor(type))}"/></marker>`,
   ).join('');
+  const clusterRegionMarkup = (model.clusterRegions ?? [])
+    .map((region) => {
+      const padding = 18;
+      const x1 = region.x1 - minX + horizontalMargin - padding;
+      const y1 = region.y1 - minY + verticalMargin - padding - 18;
+      const x2 = region.x2 - minX + horizontalMargin + padding;
+      const y2 = region.y2 - minY + verticalMargin + padding;
+      const availableWidth = Math.max(80, x2 - x1 - 16);
+      const suffix = ` · ${region.count.toLocaleString()}`;
+      let labelPath = region.label;
+      while (
+        labelPath.length > 12 &&
+        labelPath.length * 7.2 + suffix.length * 7.2 > availableWidth
+      ) {
+        const segments = labelPath.split('/');
+        if (segments.length > 1) {
+          segments.shift();
+          labelPath = `…/${segments.join('/')}`;
+        } else {
+          labelPath = `${labelPath.slice(0, -2)}…`;
+        }
+      }
+      const label = `${labelPath}${suffix}`;
+      const centerX = (x1 + x2) / 2;
+      const labelY = y1 + 10;
+      return {
+        outline: `<g class="cluster-region"><title>${escapeXml(`${region.label} · ${region.count.toLocaleString()} actual graph nodes`)}</title><rect x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="18" fill="${escapeXml(region.color)}" fill-opacity="0.045" stroke="${escapeXml(region.color)}" stroke-opacity="0.32" stroke-width="1.2"/></g>`,
+        label: `<g class="cluster-label"><rect x="${centerX - Math.min(availableWidth, label.length * 7.2 + 12) / 2}" y="${labelY - 10}" width="${Math.min(availableWidth, label.length * 7.2 + 12)}" height="20" rx="4" fill="${escapeXml(background)}" fill-opacity="0.9"/><text x="${centerX}" y="${labelY + 1}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="11" font-weight="650" fill="${escapeXml(textColor)}">${escapeXml(label)}</text></g>`,
+      };
+    })
+    .reduce(
+      (markup, entry) => ({
+        outlines: markup.outlines + entry.outline,
+        labels: markup.labels + entry.label,
+      }),
+      { outlines: '', labels: '' },
+    );
   const visibleEdges = model.edges.filter(
     (edge) => includeStructuralEdges || edge.type !== 'contains',
   );
@@ -2813,6 +3685,40 @@ export function createGraphSvgDocument(
       return `<g class="relationship"><title>${escapeXml(edgeTitle)}</title><path d="${path}" fill="none" stroke="${escapeXml(edgeColor(edge.type))}" stroke-width="${edge.type === 'imports' ? 2.2 : 1.5}" opacity="${edge.type === 'contains' ? 0.48 : 0.76}"${dash === '' ? '' : ` stroke-dasharray="${dash}"`} marker-end="url(#arrow-${edge.type})"/>${showEdgeLabels ? `<text x="${midX}" y="${midY}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="10" fill="${escapeXml(textColor)}" stroke="${escapeXml(background)}" stroke-width="3" paint-order="stroke">${escapeXml(label)}</text>` : ''}</g>`;
     })
     .join('');
+  const regionById = new Map(
+    (model.clusterRegions ?? []).map((region) => [region.rootNodeId, region]),
+  );
+  const clusterLinkMarkup = (model.clusterLinks ?? [])
+    .map((link, index) => {
+      const source = regionById.get(link.sourceClusterId);
+      const target = regionById.get(link.targetClusterId);
+      if (source === undefined || target === undefined) {
+        return '';
+      }
+      const startX = (source.x1 + source.x2) / 2 - minX + horizontalMargin;
+      const startY = (source.y1 + source.y2) / 2 - minY + verticalMargin;
+      const endX = (target.x1 + target.x2) / 2 - minX + horizontalMargin;
+      const endY = (target.y1 + target.y2) / 2 - minY + verticalMargin;
+      const dx = endX - startX;
+      const dy = endY - startY;
+      const length = Math.max(1, Math.hypot(dx, dy));
+      const curve = 28 + (index % 3) * 14;
+      const controlX = (startX + endX) / 2 - (dy / length) * curve;
+      const controlY = (startY + endY) / 2 + (dx / length) * curve;
+      const color = edgeColor(link.type);
+      const midX = (startX + endX) / 2;
+      const midY = (startY + endY) / 2;
+      const typeSummary = Object.entries(link.countsByType ?? {})
+        .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > 0)
+        .map(([type, count]) => `${count} ${type}`)
+        .join(', ');
+      const title =
+        typeSummary.length === 0
+          ? `${source.label} → ${target.label} · ${link.count.toLocaleString()} actual ${link.type} relationships`
+          : `${source.label} → ${target.label} · ${link.count.toLocaleString()} actual relationships (${typeSummary})`;
+      return `<g class="cluster-relationship"><title>${escapeXml(title)}</title><path d="M ${startX} ${startY} Q ${controlX} ${controlY} ${endX} ${endY}" fill="none" stroke="${escapeXml(color)}" stroke-opacity="0.62" stroke-width="${Math.min(5, 1.5 + Math.log2(link.count + 1) * 0.6)}" marker-end="url(#arrow-${link.type})"/><rect x="${midX - 16}" y="${midY - 10}" width="32" height="20" rx="5" fill="${escapeXml(background)}" fill-opacity="0.92"/><text x="${midX}" y="${midY + 1}" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="10" font-weight="650" fill="${escapeXml(textColor)}">${link.count.toLocaleString()}</text></g>`;
+    })
+    .join('');
   const nodeMarkup = model.nodes
     .map((node) => {
       const point = positions.get(node.id);
@@ -2836,7 +3742,7 @@ export function createGraphSvgDocument(
   return {
     width,
     height,
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="graph-title"><title id="graph-title">RepoLens ${model.nodes.length.toLocaleString()}-node architecture graph</title><defs>${markers}</defs><rect width="100%" height="100%" fill="${escapeXml(background)}"/><g>${edgeMarkup}</g><g>${nodeMarkup}</g></svg>`,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="graph-title"><title id="graph-title">RepoLens ${model.nodes.length.toLocaleString()}-node architecture graph</title><defs>${markers}</defs><rect width="100%" height="100%" fill="${escapeXml(background)}"/><g>${clusterRegionMarkup.outlines}</g><g>${edgeMarkup}</g><g>${clusterLinkMarkup}</g><g>${nodeMarkup}</g><g>${clusterRegionMarkup.labels}</g></svg>`,
   };
 }
 
@@ -2884,6 +3790,12 @@ function escapeXml(value: string): string {
 
 /** Uses source evidence or a type-specific fallback; graph IDs are never rendered as names. */
 export function humanReadableNodeName(node: GraphNode): string {
+  if (node.type === 'file') {
+    return node.relativePath ?? node.name;
+  }
+  if (node.type === 'folder') {
+    return node.relativePath ?? node.name;
+  }
   const name = node.name.trim();
   const identityLike =
     name === node.id ||
@@ -2902,11 +3814,6 @@ export function humanReadableNodeName(node: GraphNode): string {
   if (node.type === 'project') {
     return 'Project';
   }
-  const path = node.relativePath ?? node.filePath;
-  const basename = path?.split('/').at(-1);
-  if ((node.type === 'file' || node.type === 'folder') && basename !== undefined) {
-    return basename;
-  }
   const kind = node.symbolKind ?? node.type;
   const title = kind
     .split('-')
@@ -2917,6 +3824,36 @@ export function humanReadableNodeName(node: GraphNode): string {
   return source === undefined
     ? `${prefix} ${title}`
     : `${prefix} ${title} · ${source.filePath.split('/').at(-1) ?? source.filePath}:${source.startLine}`;
+}
+
+function buildCompactPathLabels(nodes: readonly GraphNode[]): ReadonlyMap<string, string> {
+  const pathNodes = nodes.filter(
+    (node) => (node.type === 'file' || node.type === 'folder') && node.relativePath !== undefined,
+  );
+  const suffixCounts = new Map<string, number>();
+  for (const node of pathNodes) {
+    const segments = node.relativePath!.split('/');
+    for (let depth = 1; depth <= Math.min(8, segments.length); depth += 1) {
+      const suffix = segments.slice(-depth).join('/');
+      suffixCounts.set(suffix, (suffixCounts.get(suffix) ?? 0) + 1);
+    }
+  }
+
+  const labels = new Map<string, string>();
+  for (const node of pathNodes) {
+    const path = node.relativePath!;
+    const segments = path.split('/');
+    let label = path;
+    for (let depth = 1; depth <= Math.min(8, segments.length); depth += 1) {
+      const suffix = segments.slice(-depth).join('/');
+      if (suffixCounts.get(suffix) === 1) {
+        label = suffix;
+        break;
+      }
+    }
+    labels.set(node.id, label);
+  }
+  return labels;
 }
 
 export function projectGraphRepresentation(
@@ -3054,6 +3991,7 @@ export function createCytoscapeElements(
     nodeElementIdByGraphId.set(node.id, `node-${index}`);
   }
   const nodeByGraphId = new Map(nodes.map((node) => [node.id, node]));
+  const compactPathLabelByNodeId = buildCompactPathLabels(nodes);
   const edgeElementIdByGraphId = new Map<string, string>();
   for (const [index, edge] of edges.entries()) {
     if (edgeElementIdByGraphId.has(edge.id)) {
@@ -3075,16 +4013,14 @@ export function createCytoscapeElements(
       representation === 'dependencies' && node.type === 'file'
         ? (node.relativePath ?? readableName)
         : readableName;
-    const groupedCount = plan.groupedCountByNodeId.get(node.id) ?? 1;
+    const groupedCount =
+      options.groupCountsByNodeId?.get(node.id) ?? plan.groupedCountByNodeId.get(node.id) ?? 1;
     const groupSuffix = groupedCount > 1 ? ` · ${groupedCount.toLocaleString()}` : '';
-    const dependencyShortName =
-      representation === 'dependencies' && node.type === 'file'
-        ? (node.relativePath?.split('/').at(-1) ?? readableName)
-        : name;
+    const compactName = compactPathLabelByNodeId.get(node.id) ?? name;
     const shortName =
-      dependencyShortName.length + groupSuffix.length > 32
-        ? `${dependencyShortName.slice(0, Math.max(1, 31 - groupSuffix.length))}…`
-        : dependencyShortName;
+      compactName.length + groupSuffix.length > 32
+        ? `${compactName.slice(0, Math.max(1, 31 - groupSuffix.length))}…`
+        : compactName;
     const label = groupedCount > 1 ? `${name} · ${groupedCount.toLocaleString()} items` : name;
     const shortLabel = `${shortName}${groupSuffix}`;
     const parentGraphId = useCompoundHierarchy ? plan.parentByNodeId.get(node.id) : undefined;
@@ -3102,10 +4038,11 @@ export function createCytoscapeElements(
         type: node.type,
         label,
         shortLabel,
+        displayLabel: shortLabel,
         color: nodeColor(node.type),
         shape: nodeShape(node.type),
         ...(parentElementId === undefined ? {} : { parent: parentElementId }),
-        groupedCount: plan.groupedCountByNodeId.get(node.id) ?? 0,
+        groupedCount,
         size:
           node.type === 'project'
             ? 48
@@ -3157,14 +4094,14 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
     {
       selector: 'node',
       style: {
-        label: 'data(shortLabel)',
+        label: 'data(displayLabel)',
         'background-color': 'data(color)',
         shape: 'data(shape)' as unknown as cytoscape.Css.NodeShape,
         width: 'data(size)',
         height: 'data(size)',
         color: text,
         'font-size': 12,
-        'min-zoomed-font-size': 7,
+        'min-zoomed-font-size': 9,
         'font-family': 'Inter, system-ui, sans-serif',
         'text-wrap': 'ellipsis',
         'text-max-width': '220px',
@@ -3201,13 +4138,13 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
     },
     {
       selector: 'node[type = "project"], node[type = "folder"]',
-      style: { 'min-zoomed-font-size': 5, 'font-weight': 700 },
+      style: { 'min-zoomed-font-size': 9, 'font-weight': 700 },
     },
-    { selector: 'node[type = "file"]', style: { 'min-zoomed-font-size': 10 } },
+    { selector: 'node[type = "file"]', style: { 'min-zoomed-font-size': 9 } },
     {
       selector:
         'node[type = "component"], node[type = "service"], node[type = "class"], node[type = "function"], node[type = "interface"], node[type = "api-route"], node[type = "database-model"]',
-      style: { 'min-zoomed-font-size': 14 },
+      style: { 'min-zoomed-font-size': 9 },
     },
     {
       selector: 'edge',
@@ -3276,24 +4213,27 @@ function createCytoscapeStyles(): cytoscape.StylesheetJson {
         'z-index': 10,
       },
     },
-    { selector: '.filtered-out, .outside-neighborhood', style: { display: 'none' } },
+    {
+      selector: '.filtered-out, .outside-neighborhood, .collapsed-out',
+      style: { display: 'none' },
+    },
     {
       selector: 'node.show-all-labels',
       style: {
-        label: 'data(label)',
+        label: 'data(displayLabel)',
         'text-wrap': 'wrap',
         'text-max-width': '230px',
-        'min-zoomed-font-size': 4,
+        'min-zoomed-font-size': 9,
       },
     },
     {
       selector: 'node.selected',
       style: {
-        label: 'data(label)',
+        label: 'data(displayLabel)',
         'text-wrap': 'wrap',
         'text-max-width': '260px',
         'font-size': 13,
-        'min-zoomed-font-size': 11,
+        'min-zoomed-font-size': 9,
         'font-weight': 700,
         'border-width': 4,
         'border-color': primary,
@@ -3331,6 +4271,65 @@ function themeColor(name: string, fallback: string): string {
     return fallback;
   }
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+function colorWithAlpha(color: string, alpha: number): string {
+  const hex = /^#([\da-f]{6})$/i.exec(color);
+  if (hex?.[1] !== undefined) {
+    const value = Number.parseInt(hex[1], 16);
+    return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(color);
+  return rgb === null
+    ? `rgba(96, 165, 250, ${alpha})`
+    : `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
+}
+
+function drawRoundedOutline(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const corner = Math.max(4, Math.min(radius, width / 2, height / 2));
+  context.beginPath();
+  context.moveTo(x + corner, y);
+  context.lineTo(x + width - corner, y);
+  context.quadraticCurveTo(x + width, y, x + width, y + corner);
+  context.lineTo(x + width, y + height - corner);
+  context.quadraticCurveTo(x + width, y + height, x + width - corner, y + height);
+  context.lineTo(x + corner, y + height);
+  context.quadraticCurveTo(x, y + height, x, y + height - corner);
+  context.lineTo(x, y + corner);
+  context.quadraticCurveTo(x, y, x + corner, y);
+  context.closePath();
+}
+
+function drawCanvasArrow(
+  context: CanvasRenderingContext2D,
+  controlX: number,
+  controlY: number,
+  endX: number,
+  endY: number,
+  color: string,
+): void {
+  const angle = Math.atan2(endY - controlY, endX - controlX);
+  const length = 9;
+  context.beginPath();
+  context.moveTo(endX, endY);
+  context.lineTo(
+    endX - length * Math.cos(angle - Math.PI / 6),
+    endY - length * Math.sin(angle - Math.PI / 6),
+  );
+  context.lineTo(
+    endX - length * Math.cos(angle + Math.PI / 6),
+    endY - length * Math.sin(angle + Math.PI / 6),
+  );
+  context.closePath();
+  context.fillStyle = color;
+  context.fill();
 }
 
 function nodeColor(type: GraphNodeType): string {
