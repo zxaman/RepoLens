@@ -1,7 +1,9 @@
 import type { GraphEdge, GraphNode, GraphNodeType } from '@repolens/shared';
+import { deriveArchitectureClusterRootByNodeId } from './graph-architecture.service';
 
 export const GRAPH_LAYOUT_MODES = [
   'architecture',
+  'clustered',
   'hierarchical',
   'dependencies',
   'application-flow',
@@ -197,8 +199,10 @@ export function validateGraphHierarchy(
 
 /**
  * Validates the actual path/symbol tree, then prepares renderer positions without changing graph
- * data. Complete Architecture uses a flat network seed for fCoSE; only the optional Hierarchical
- * view uses compounds. Detailed Dependency uses analyzer-emitted import SCCs and layers.
+ * data. Complete Architecture and Clustered Architecture use deterministic two-stage layouts: path
+ * clusters are separated first, then ordered by the real inter-module relationships. Only the
+ * optional Hierarchical view uses compounds. Detailed Dependency uses analyzer-emitted import SCCs
+ * and layers.
  */
 export function prepareGraphLayout(
   nodes: readonly GraphNode[],
@@ -220,10 +224,11 @@ export function prepareGraphLayout(
   const fallbackReason =
     mode === 'force' && nodes.length > FORCE_LAYOUT_NODE_LIMIT
       ? `The graph has ${nodes.length.toLocaleString()} nodes. The optional Force-Directed layout uses deterministic positions above ${FORCE_LAYOUT_NODE_LIMIT.toLocaleString()} nodes; all graph data remains available.`
-      : mode === 'architecture' && nodes.length > ARCHITECTURE_LAYOUT_NODE_LIMIT
-        ? `The graph has ${nodes.length.toLocaleString()} nodes. Complete Architecture uses deterministic spread positions above ${ARCHITECTURE_LAYOUT_NODE_LIMIT.toLocaleString()} nodes to keep the renderer responsive; all nodes and relationships remain available.`
+      : (mode === 'architecture' || mode === 'clustered') &&
+          nodes.length > ARCHITECTURE_LAYOUT_NODE_LIMIT
+        ? `The graph has ${nodes.length.toLocaleString()} nodes. ${mode === 'architecture' ? 'Complete Architecture' : 'Clustered Architecture'} uses a deterministic hierarchy-aware layout above ${ARCHITECTURE_LAYOUT_NODE_LIMIT.toLocaleString()} nodes; every validated node and relationship remains available.`
         : nodes.length > PRESET_LAYOUT_NODE_LIMIT
-          ? `The graph has ${nodes.length.toLocaleString()} nodes. The selected layout uses deterministic spread positions above ${PRESET_LAYOUT_NODE_LIMIT.toLocaleString()} nodes; all nodes and relationships remain available.`
+          ? `The graph has ${nodes.length.toLocaleString()} nodes. The selected layout uses deterministic positions above ${PRESET_LAYOUT_NODE_LIMIT.toLocaleString()} nodes; all nodes and relationships remain available.`
           : null;
 
   let positioned: PositionedLayout;
@@ -234,6 +239,16 @@ export function prepareGraphLayout(
       nodes,
       parentByNodeId,
       childrenByParentId,
+      nodeById,
+      rootByNodeId,
+      depthByNodeId,
+      project?.id,
+    );
+  } else if (mode === 'architecture' || mode === 'clustered') {
+    positioned = clusterAwarePositions(
+      nodes,
+      edges,
+      parentByNodeId,
       nodeById,
       rootByNodeId,
       depthByNodeId,
@@ -271,14 +286,15 @@ export function layoutStrategy(
 ): GraphLayoutPlan['strategy'] {
   if (
     nodeCount > PRESET_LAYOUT_NODE_LIMIT ||
-    (mode === 'architecture' && nodeCount > ARCHITECTURE_LAYOUT_NODE_LIMIT) ||
+    ((mode === 'architecture' || mode === 'clustered') &&
+      nodeCount > ARCHITECTURE_LAYOUT_NODE_LIMIT) ||
     (mode === 'force' && nodeCount > FORCE_LAYOUT_NODE_LIMIT)
   ) {
     return 'preset';
   }
   switch (mode) {
     case 'architecture':
-      return 'fcose';
+    case 'clustered':
     case 'hierarchical':
     case 'dependencies':
     case 'grid':
@@ -288,7 +304,7 @@ export function layoutStrategy(
     case 'radial':
       return 'concentric';
     case 'force':
-      return 'cose';
+      return 'fcose';
   }
 }
 
@@ -804,6 +820,224 @@ function packNodes(
     offsets.set(nodeId, { x: point.x - centerX, y: point.y - centerY });
   }
   return { offsets, width, height };
+}
+
+function clusterAwarePositions(
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+  parentByNodeId: ReadonlyMap<string, string>,
+  nodeById: ReadonlyMap<string, GraphNode>,
+  rootByNodeId: ReadonlyMap<string, string>,
+  depthByNodeId: ReadonlyMap<string, number>,
+  projectId: string | undefined,
+): PositionedLayout {
+  const moduleRootByNodeId = deriveArchitectureClusterRootByNodeId(
+    nodes,
+    parentByNodeId,
+    rootByNodeId,
+  );
+  const base = clusterGridPositions(nodes, moduleRootByNodeId, depthByNodeId, projectId);
+  const membersByRoot = new Map<string, GraphNode[]>();
+  for (const node of nodes) {
+    if (node.type === 'project') {
+      continue;
+    }
+    const rootId = moduleRootByNodeId.get(node.id) ?? node.id;
+    const members = membersByRoot.get(rootId) ?? [];
+    members.push(node);
+    membersByRoot.set(rootId, members);
+  }
+  const roots = [...membersByRoot.keys()]
+    .map((id) => nodeById.get(id))
+    .filter((node): node is GraphNode => node !== undefined)
+    .sort(compareNodes);
+  if (roots.length === 0) {
+    return base;
+  }
+
+  const groupBounds = new Map<string, GraphBounds>();
+  for (const [rootId, members] of membersByRoot) {
+    groupBounds.set(rootId, boundsForNodes(members, base.boundsByNodeId, base.positions));
+  }
+  const edgeWeights = new Map<string, Map<string, number>>();
+  for (const edge of edges) {
+    if (edge.type === 'contains') {
+      continue;
+    }
+    const sourceRoot = moduleRootByNodeId.get(edge.sourceId);
+    const targetRoot = moduleRootByNodeId.get(edge.targetId);
+    if (
+      sourceRoot === undefined ||
+      targetRoot === undefined ||
+      sourceRoot === targetRoot ||
+      !membersByRoot.has(sourceRoot) ||
+      !membersByRoot.has(targetRoot)
+    ) {
+      continue;
+    }
+    const sourceNeighbors = edgeWeights.get(sourceRoot) ?? new Map<string, number>();
+    sourceNeighbors.set(targetRoot, (sourceNeighbors.get(targetRoot) ?? 0) + 1);
+    edgeWeights.set(sourceRoot, sourceNeighbors);
+    const targetNeighbors = edgeWeights.get(targetRoot) ?? new Map<string, number>();
+    targetNeighbors.set(sourceRoot, (targetNeighbors.get(sourceRoot) ?? 0) + 1);
+    edgeWeights.set(targetRoot, targetNeighbors);
+  }
+
+  const orderedRoots = orderClustersByDependencies(roots, edgeWeights);
+  const packedRoots = packNodes(orderedRoots, groupBounds, ROOT_GAP_X + 140, ROOT_GAP_Y + 120);
+  const positions = new Map(base.positions);
+  const boundsByNodeId = new Map(base.boundsByNodeId);
+  for (const root of orderedRoots) {
+    const previousCenter = groupBounds.get(root.id);
+    const nextCenter = packedRoots.offsets.get(root.id);
+    if (previousCenter === undefined || nextCenter === undefined) {
+      continue;
+    }
+    const dx = nextCenter.x - previousCenter.x;
+    const dy = nextCenter.y - previousCenter.y;
+    for (const node of membersByRoot.get(root.id) ?? []) {
+      const point = base.positions.get(node.id);
+      if (point !== undefined) {
+        positions.set(node.id, { x: point.x + dx, y: point.y + dy });
+      }
+      const bounds = base.boundsByNodeId.get(node.id);
+      if (bounds !== undefined) {
+        boundsByNodeId.set(node.id, { ...bounds, x: bounds.x + dx, y: bounds.y + dy });
+      }
+    }
+  }
+
+  const project = projectId === undefined ? undefined : nodeById.get(projectId);
+  if (project !== undefined) {
+    const projectBounds =
+      base.boundsByNodeId.get(project.id) ?? estimateLeafBounds(project, 'architecture');
+    positions.set(project.id, {
+      x: 0,
+      y: -(packedRoots.height / 2 + PROJECT_GAP_Y + projectBounds.height / 2),
+    });
+  }
+  return { positions, boundsByNodeId };
+}
+
+function clusterGridPositions(
+  nodes: readonly GraphNode[],
+  rootByNodeId: ReadonlyMap<string, string>,
+  depthByNodeId: ReadonlyMap<string, number>,
+  projectId: string | undefined,
+): PositionedLayout {
+  const groups = new Map<string, GraphNode[]>();
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  for (const node of nodes) {
+    if (node.type === 'project') {
+      continue;
+    }
+    const rootId = rootByNodeId.get(node.id) ?? node.id;
+    const group = groups.get(rootId) ?? [];
+    group.push(node);
+    groups.set(rootId, group);
+  }
+
+  const positions = new Map<string, GraphPoint>();
+  const boundsByNodeId = new Map<string, GraphBounds>();
+  for (const members of groups.values()) {
+    const byDepth = new Map<number, GraphNode[]>();
+    for (const node of members) {
+      const depth = depthByNodeId.get(node.id) ?? 0;
+      const layer = byDepth.get(depth) ?? [];
+      layer.push(node);
+      byDepth.set(depth, layer);
+    }
+    for (const [depth, layer] of [...byDepth.entries()].sort(([left], [right]) => left - right)) {
+      layer.sort(compareNodes);
+      const columns = Math.max(1, Math.ceil(Math.sqrt(layer.length)));
+      const rows = Math.ceil(layer.length / columns);
+      const layerWidth = Math.max(0, columns - 1) * CHILD_GAP_X;
+      const layerHeight = Math.max(0, rows - 1) * CHILD_GAP_Y;
+      layer.forEach((node, index) => {
+        const column = index % columns;
+        const row = Math.floor(index / columns);
+        const point = {
+          x: depth * (CHILD_GAP_X + 250) + column * CHILD_GAP_X - layerWidth / 2,
+          y: row * CHILD_GAP_Y - layerHeight / 2,
+        };
+        positions.set(node.id, point);
+        boundsByNodeId.set(node.id, {
+          ...estimateLeafBounds(node, 'architecture'),
+          x: point.x,
+          y: point.y,
+        });
+      });
+    }
+
+    const clusterBounds = boundsForNodes(members, boundsByNodeId, positions);
+    for (const node of members) {
+      const point = positions.get(node.id);
+      const bounds = boundsByNodeId.get(node.id);
+      if (point !== undefined) {
+        positions.set(node.id, { x: point.x - clusterBounds.x, y: point.y - clusterBounds.y });
+      }
+      if (bounds !== undefined) {
+        boundsByNodeId.set(node.id, {
+          ...bounds,
+          x: bounds.x - clusterBounds.x,
+          y: bounds.y - clusterBounds.y,
+        });
+      }
+    }
+  }
+
+  if (projectId !== undefined) {
+    const project = nodeById.get(projectId);
+    if (project !== undefined) {
+      positions.set(project.id, { x: 0, y: 0 });
+      boundsByNodeId.set(project.id, estimateLeafBounds(project, 'architecture'));
+    }
+  }
+  return { positions, boundsByNodeId };
+}
+
+function orderClustersByDependencies(
+  roots: readonly GraphNode[],
+  edgeWeights: ReadonlyMap<string, ReadonlyMap<string, number>>,
+): GraphNode[] {
+  const rootById = new Map(roots.map((root) => [root.id, root]));
+  const remaining = new Set(rootById.keys());
+  const scores = new Map<string, number>();
+  for (const root of roots) {
+    scores.set(
+      root.id,
+      [...(edgeWeights.get(root.id)?.values() ?? [])].reduce((total, weight) => total + weight, 0),
+    );
+  }
+  const seeds = [...rootById.keys()].sort(
+    (leftId, rightId) =>
+      (scores.get(rightId) ?? 0) - (scores.get(leftId) ?? 0) ||
+      compareNodes(rootById.get(leftId)!, rootById.get(rightId)!),
+  );
+  const order: GraphNode[] = [];
+  for (const seedId of seeds) {
+    if (!remaining.has(seedId)) {
+      continue;
+    }
+    let currentId: string | undefined = seedId;
+    while (currentId !== undefined && remaining.has(currentId)) {
+      const root = rootById.get(currentId);
+      if (root !== undefined) {
+        order.push(root);
+      }
+      remaining.delete(currentId);
+      const neighbors = [...(edgeWeights.get(currentId) ?? [])]
+        .filter(([neighborId]) => remaining.has(neighborId))
+        .sort(
+          ([leftId, leftWeight], [rightId, rightWeight]) =>
+            rightWeight - leftWeight ||
+            (scores.get(rightId) ?? 0) - (scores.get(leftId) ?? 0) ||
+            compareNodes(rootById.get(leftId)!, rootById.get(rightId)!),
+        );
+      currentId = neighbors[0]?.[0];
+    }
+  }
+  return order;
 }
 
 function flatGridPositions(nodes: readonly GraphNode[]): PositionedLayout {

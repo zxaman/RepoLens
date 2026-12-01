@@ -646,8 +646,71 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     expect(page.textContent).toContain('Unsupported element count');
     expect(page.querySelector('.graph-canvas')).not.toBeNull();
     expect(page.textContent).toContain('Cycle paths (0 found)');
+    expect(explorer.architectureClusters().length).toBeGreaterThan(0);
+    expect(page.querySelector('.architecture-modules')).not.toBeNull();
+    const completeNodeCount = explorer.masterNodes().length;
+    explorer.collapseAllClusters();
+    fixture.detectChanges();
+    expect(explorer.visibleNodeCount()).toBeLessThan(completeNodeCount);
+    expect(explorer.representedNodeCount()).toBe(completeNodeCount);
+    expect(cy?.nodes('.collapsed-out').map((node) => node.data('graphId'))).toContain(
+      'file:src/index.ts',
+    );
+    const sourceCluster = explorer
+      .architectureClusters()
+      .find((cluster) => cluster.nodeIds.includes('file:src/index.ts'));
+    const sourceRoot = explorer.masterNodes().find((node) => node.id === sourceCluster?.rootNodeId);
+    if (sourceCluster === undefined || sourceRoot === undefined) {
+      throw new Error('The fixture should expose the actual root of the source module.');
+    }
+    explorer.toggleNodeType(sourceRoot.type, false);
+    fixture.detectChanges();
+    expect(explorer.clusterIsExpandedByFilters(sourceCluster.rootNodeId)).toBe(true);
+    expect(
+      cy
+        ?.nodes()
+        .filter((node) => node.data('graphId') === 'file:src/index.ts')
+        .hasClass('collapsed-out'),
+    ).toBe(false);
+    expect(explorer.visibleNodeCount()).toBe(explorer.representedNodeCount());
+    explorer.toggleNodeType(sourceRoot.type, true);
+    explorer.expandAllClusters();
+    fixture.detectChanges();
+    expect(explorer.visibleNodeCount()).toBe(completeNodeCount);
+    expect(explorer.representedNodeCount()).toBe(completeNodeCount);
+    const expandedClusters = explorer.collapsedClusterIds();
+    explorer.setNeighborhoodOnly(true);
+    fixture.detectChanges();
+    expect(explorer.visibleNodeCount()).toBe(completeNodeCount);
+    const collapseAllButton = Array.from(page.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.includes('Collapse all'),
+    );
+    expect(collapseAllButton?.disabled).toBe(true);
+    explorer.collapseAllClusters();
+    const moduleRoot = explorer.architectureClusters()[0];
+    if (moduleRoot !== undefined) {
+      explorer.toggleCluster(moduleRoot.rootNodeId);
+    }
+    expect(explorer.collapsedClusterIds()).toEqual(expandedClusters);
+    explorer.setNeighborhoodOnly(false);
+    const masterGraphNodes = explorer.masterNodes();
+    const moduleRootId = explorer.architectureClusters()[0]?.rootNodeId;
+    if (moduleRootId === undefined) {
+      throw new Error('The fixture graph should provide an evidence-backed module root.');
+    }
+    explorer.openModule(moduleRootId);
+    fixture.detectChanges();
+    expect(explorer.mode()).toBe('neighborhood');
+    expect(explorer.moduleExplorerRootId()).toBe(moduleRootId);
+    expect(page.querySelector('.module-explorer-banner')).not.toBeNull();
+    expect(explorer.masterNodes()).toBe(masterGraphNodes);
+    explorer.collapsePreviousView();
+    fixture.detectChanges();
+    expect(explorer.mode()).toBe('overview');
+    expect(explorer.moduleExplorerRootId()).toBeNull();
 
     const masterNodesBeforeCancel = explorer.masterNodes();
+    explorer.setLayout('force');
     const previousWorkerCount = TestGraphLayoutWorker.instances.length;
     TestGraphLayoutWorker.autoRespond = false;
     explorer.resetLayout();

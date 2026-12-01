@@ -1,5 +1,6 @@
 import type { GraphEdge, GraphNode } from '@repolens/shared';
 import { describe, expect, it } from 'vitest';
+import { deriveArchitectureOverview } from './graph-architecture.service';
 import { diagnoseGraphLayout, layoutStrategy, prepareGraphLayout } from './graph-layout.service';
 
 const projectId = 'a1b2c3d4-e5f6-47a8-9012-abcdef123456';
@@ -190,10 +191,59 @@ function nestedGraph(): { readonly nodes: GraphNode[]; readonly edges: GraphEdge
 }
 
 describe('architecture network grouping and layout preparation', () => {
+  it('packs evidence-backed module groups without dropping or overlapping graph records', () => {
+    const graph = nestedGraph();
+    const plan = prepareGraphLayout(graph.nodes, graph.edges, 'clustered', {
+      requireCompleteHierarchy: true,
+    });
+    const overview = deriveArchitectureOverview(
+      graph.nodes,
+      graph.edges,
+      plan.parentByNodeId,
+      plan.rootByNodeId,
+    );
+    const moduleBounds = overview.clusters.map((cluster) => {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const id of cluster.nodeIds) {
+        const position = plan.positions.get(id);
+        const bounds = plan.boundsByNodeId.get(id);
+        expect(position).toBeDefined();
+        if (position === undefined || bounds === undefined) {
+          continue;
+        }
+        minX = Math.min(minX, position.x - bounds.width / 2);
+        minY = Math.min(minY, position.y - bounds.height / 2);
+        maxX = Math.max(maxX, position.x + bounds.width / 2);
+        maxY = Math.max(maxY, position.y + bounds.height / 2);
+      }
+      return { cluster, minX, minY, maxX, maxY };
+    });
+
+    expect(plan.positions.size).toBe(graph.nodes.length);
+    expect(overview.clusterIdByNodeId.size).toBe(graph.nodes.length - 1);
+    expect(plan.strategy).toBe('preset');
+    expect(plan.compoundAware).toBe(false);
+    expect(moduleBounds.length).toBeGreaterThan(1);
+    for (let leftIndex = 0; leftIndex < moduleBounds.length; leftIndex += 1) {
+      for (let rightIndex = leftIndex + 1; rightIndex < moduleBounds.length; rightIndex += 1) {
+        const left = moduleBounds[leftIndex]!;
+        const right = moduleBounds[rightIndex]!;
+        expect(
+          left.maxX <= right.minX ||
+            right.maxX <= left.minX ||
+            left.maxY <= right.minY ||
+            right.maxY <= left.minY,
+        ).toBe(true);
+      }
+    }
+  });
   it('uses validated containment paths for clusters without making Complete Architecture compound', () => {
     const plan = prepareGraphLayout(graphNodes, graphEdges, 'architecture');
 
-    expect(plan.strategy).toBe('fcose');
+    expect(plan.strategy).toBe('preset');
     expect([...plan.positions.keys()].sort()).toEqual(graphNodes.map((node) => node.id).sort());
     expect(plan.parentByNodeId.get('folder:src')).toBe(`project:${projectId}`);
     expect(plan.parentByNodeId.get('file:src/app.ts')).toBe('folder:src');
@@ -307,17 +357,21 @@ describe('architecture network grouping and layout preparation', () => {
     ).toThrow(/scanned path hierarchy/);
   });
 
-  it('selects worker-backed fCoSE for Complete Architecture and deterministic dependency layers', () => {
-    expect(layoutStrategy('architecture', 10)).toBe('fcose');
+  it('selects deterministic clustered architecture layouts and analyzer-backed network strategies', () => {
+    expect(layoutStrategy('architecture', 10)).toBe('preset');
+    expect(layoutStrategy('clustered', 10)).toBe('preset');
     expect(layoutStrategy('hierarchical', 10)).toBe('preset');
     expect(layoutStrategy('application-flow', 10)).toBe('breadthfirst');
     expect(layoutStrategy('radial', 10)).toBe('concentric');
-    expect(layoutStrategy('force', 10)).toBe('cose');
+    expect(layoutStrategy('force', 10)).toBe('fcose');
     expect(layoutStrategy('dependencies', 10)).toBe('preset');
     expect(layoutStrategy('dependencies', 3_000)).toBe('preset');
-    expect(layoutStrategy('architecture', 2_500)).toBe('fcose');
+    expect(layoutStrategy('architecture', 2_500)).toBe('preset');
+    expect(layoutStrategy('clustered', 2_500)).toBe('preset');
     expect(layoutStrategy('architecture', 2_501)).toBe('preset');
+    expect(layoutStrategy('clustered', 2_501)).toBe('preset');
     expect(layoutStrategy('architecture', 8_001)).toBe('preset');
+    expect(layoutStrategy('force', 2_500)).toBe('fcose');
     expect(layoutStrategy('force', 2_501)).toBe('preset');
     expect(layoutStrategy('force', 8_001)).toBe('preset');
     expect(layoutStrategy('application-flow', 8_001)).toBe('preset');

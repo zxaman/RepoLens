@@ -42,6 +42,10 @@ describe('IPC result contracts', () => {
       }).defaultGraphLayout,
     ).toBe('architecture');
     expect(
+      appSettingsSchema.safeParse({ ...DEFAULT_APP_SETTINGS, defaultGraphLayout: 'clustered' })
+        .success,
+    ).toBe(true);
+    expect(
       appSettingsSchema.safeParse({ ...DEFAULT_APP_SETTINGS, defaultGraphLayout: 'unknown' })
         .success,
     ).toBe(false);

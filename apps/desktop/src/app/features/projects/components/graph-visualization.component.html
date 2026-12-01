@@ -3,9 +3,13 @@
     <div>
       <h5>Architecture Explorer</h5>
       <p>
-        {{ visibleNodeCount() }} visible nodes and {{ visibleEdgeCount() }} visible relationships in
-        this view. The validated master graph contains {{ summary().metrics.nodeCount }} nodes and
-        {{ summary().metrics.edgeCount }} relationships across all layouts and focused views.
+        {{ visibleNodeCount() }} visible nodes and {{ visibleEdgeCount() }} visible relationships.
+        @if (layoutMode() === 'architecture' && mode() === 'overview') {
+          The overview represents {{ representedNodeCount() }} actual graph nodes, including
+          collapsed modules.
+        }
+        The unchanged master graph contains {{ summary().metrics.nodeCount }} nodes and
+        {{ summary().metrics.edgeCount }} relationships across all views.
       </p>
     </div>
     <span class="explorer-status" [attr.data-status]="status()" role="status" aria-live="polite">
@@ -53,6 +57,38 @@
     >
     <span><strong>Scan-ignored files:</strong> {{ scan()?.ignoredFiles ?? 'Not reported' }}</span>
     <span><strong>Unsupported element count:</strong> not reported separately by the analyzer</span>
+  </section>
+  <section class="graph-coverage graph-count-strip" aria-label="Validated master graph totals">
+    <span
+      ><strong>{{ summary().metrics.nodeCount }}</strong> total nodes</span
+    >
+    <span
+      ><strong>{{ summary().metrics.edgeCount }}</strong> total relationships</span
+    >
+    <span
+      ><strong>{{ summary().metrics.fileCount }}</strong> files</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('component') }}</strong> components</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('service') }}</strong> services</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('interface') }}</strong> interfaces</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('class') }}</strong> classes</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('function') }}</strong> functions</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('api-route') }}</strong> API routes</span
+    >
+    <span
+      ><strong>{{ nodeTypeCount('database-model') }}</strong> database models</span
+    >
   </section>
   @if (analysis(); as coverage) {
     <details class="coverage-details">
@@ -124,11 +160,138 @@
   }
   @if (layoutMode() === 'architecture') {
     <p class="explorer-note scope-note" role="status">
-      Complete Architecture is a force-directed node-link network: project, folder, file, and
-      supported symbol nodes and analyzer-backed relationships remain real graph records. Subdued
-      Contains links connect scanned-path clusters and can be toggled under Filters; clusters use
-      actual paths and relationships only.
+      Complete Architecture is an evidence-backed module overview. It groups real directory and
+      symbol records, summarizes only actual cross-module dependencies, and keeps every original
+      node and edge in the master graph. Expand a group to reveal its records or open its Module
+      Explorer.
     </p>
+  }
+  @if (layoutMode() === 'clustered') {
+    <p class="explorer-note scope-note" role="status">
+      Clustered Architecture shows individual validated records in spatially separated path modules.
+      Regions and dependency links come only from real containment and analyzer-emitted edges.
+    </p>
+  }
+  @if (
+    masterGraphLoaded() &&
+    mode() === 'overview' &&
+    (layoutMode() === 'architecture' || layoutMode() === 'clustered')
+  ) {
+    <section
+      class="architecture-modules graph-results"
+      aria-label="Evidence-backed architecture modules"
+    >
+      <div class="section-heading module-heading">
+        <div>
+          <h6>Project modules · {{ architectureClusters().length }}</h6>
+          <p>
+            Showing {{ visibleArchitectureClusters().length }} of
+            {{ architectureClusters().length }} groups rooted at actual scanned paths. Counts come
+            from the validated master snapshot; no inferred layers are added.
+          </p>
+        </div>
+        @if (layoutMode() === 'architecture') {
+          <div class="viewport-actions">
+            <button
+              type="button"
+              class="button-secondary"
+              [disabled]="neighborhoodOnly()"
+              (click)="expandAllClusters()"
+            >
+              Expand all
+            </button>
+            <button
+              type="button"
+              class="button-secondary"
+              [disabled]="neighborhoodOnly()"
+              (click)="collapseAllClusters()"
+            >
+              Collapse all
+            </button>
+          </div>
+        }
+      </div>
+      <div class="module-grid">
+        @for (cluster of visibleArchitectureClusters(); track cluster.rootNodeId) {
+          <article
+            class="module-card"
+            [class.collapsed]="clusterIsEffectivelyCollapsed(cluster.rootNodeId)"
+          >
+            <button
+              type="button"
+              class="module-title"
+              [attr.aria-label]="
+                'Focus module ' +
+                cluster.label +
+                ', ' +
+                cluster.totalCount +
+                ' actual graph records'
+              "
+              (click)="focusCluster(cluster.rootNodeId)"
+            >
+              <span class="module-path">{{ cluster.label }}</span>
+              <strong>{{ cluster.totalCount }}</strong>
+            </button>
+            <div class="module-counts">
+              @for (entry of cluster.typeCounts; track entry.type) {
+                <span>{{ nodeTypeLabel(entry.type) }} {{ entry.count }}</span>
+              }
+              @if (cluster.relationshipCount > 0) {
+                <span>{{ cluster.relationshipCount }} internal relationships</span>
+              }
+              @if (clusterExternalRelationshipCount(cluster.rootNodeId) > 0) {
+                <span>
+                  {{ clusterExternalRelationshipCount(cluster.rootNodeId) }} cross-module links
+                </span>
+              }
+            </div>
+            @if (clusterIsExpandedByFilters(cluster.rootNodeId)) {
+              <p class="module-filter-note">
+                Expanded while its root node type is filtered out so selected node types stay
+                visible.
+              </p>
+            }
+            @if (neighborhoodOnly() && clusterIsCollapsed(cluster.rootNodeId)) {
+              <p class="module-filter-note">
+                Temporarily expanded to show the selected node's direct neighbors.
+              </p>
+            }
+            <div class="module-card-actions viewport-actions">
+              @if (layoutMode() === 'architecture') {
+                <button
+                  type="button"
+                  class="button-secondary"
+                  [disabled]="neighborhoodOnly()"
+                  [attr.aria-expanded]="!clusterIsEffectivelyCollapsed(cluster.rootNodeId)"
+                  (click)="toggleCluster(cluster.rootNodeId)"
+                >
+                  {{
+                    clusterIsEffectivelyCollapsed(cluster.rootNodeId)
+                      ? 'Expand group'
+                      : 'Collapse group'
+                  }}
+                </button>
+              }
+              <button type="button" class="button-primary" (click)="openModule(cluster.rootNodeId)">
+                Open Module Explorer
+              </button>
+            </div>
+          </article>
+        } @empty {
+          <p class="empty-inline">No folder or file module roots were found in this graph.</p>
+        }
+      </div>
+      @if (visibleArchitectureClusters().length < architectureClusters().length) {
+        <button
+          type="button"
+          class="button-secondary module-load-more"
+          (click)="showMoreArchitectureClusters()"
+        >
+          Show next modules · {{ visibleArchitectureClusters().length }} of
+          {{ architectureClusters().length }}
+        </button>
+      }
+    </section>
   }
   @if (layoutMode() === 'dependencies') {
     <p class="explorer-note scope-note" role="status">
@@ -263,6 +426,25 @@
       exports, calls, API calls, or model-use relationships. No missing flow or architecture layers
       are inferred; return to Complete Architecture to restore every graph record.
     </p>
+  }
+  @if (moduleExplorerRootId(); as moduleRootId) {
+    <section class="custom-graph-summary module-explorer-banner" aria-label="Module Explorer">
+      <div>
+        <span class="eyebrow">MODULE EXPLORER</span>
+        <h6>{{ moduleExplorerLabel() }}</h6>
+        <p>
+          {{ moduleExplorerTypeCount('component') }} components ·
+          {{ moduleExplorerTypeCount('service') }} services ·
+          {{ moduleExplorerTypeCount('interface') }} interfaces ·
+          {{ moduleExplorerTypeCount('class') }} classes ·
+          {{ moduleExplorerTypeCount('file') }} files ·
+          {{ moduleExplorerTypeCount('function') }} functions
+        </p>
+      </div>
+      <button type="button" class="button-primary" (click)="returnToOverview()">
+        Return to Complete Architecture
+      </button>
+    </section>
   }
 
   <details #graphFilters class="graph-filters">
@@ -456,12 +638,13 @@
       Layout
       <select [value]="layoutMode()" (change)="setLayout($any($event.target).value)">
         <option value="architecture">Complete Architecture</option>
-        <option value="hierarchical">Hierarchical</option>
-        <option value="dependencies">Detailed Dependency</option>
+        <option value="clustered">Clustered Architecture</option>
+        <option value="hierarchical">Hierarchical Architecture</option>
+        <option value="dependencies">Dependency Network</option>
         <option value="application-flow">Application Flow</option>
-        <option value="radial">Circular / Radial</option>
-        <option value="force">Force-Directed</option>
-        <option value="grid">Grid</option>
+        <option value="radial">Radial Network</option>
+        <option value="force">Force-Directed (advanced)</option>
+        <option value="grid">Grid (advanced)</option>
       </select>
     </label>
     <button
@@ -586,9 +769,10 @@
         #graphCanvas
         class="graph-canvas"
         role="img"
-        aria-label="Cytoscape complete project dependency network. Actual nodes and directed relationships are interactive."
+        aria-label="Cytoscape architecture graph. Nodes and analyzer-backed relationships are interactive."
         [attr.aria-hidden]="status() !== 'success'"
       ></div>
+      <canvas #clusterOverlayCanvas class="cluster-overlay" aria-hidden="true"></canvas>
       @if (hoveredNode(); as node) {
         <div class="graph-tooltip" role="status">
           <strong>{{ displayName(node) }}</strong>
