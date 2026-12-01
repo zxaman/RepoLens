@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased] — Phase 8 language-neutral analysis integration
+
+### Added
+
+- Versioned shared Analysis IR (`1.0.0`) with bounded records, per-file status, nullable export certainty, evidence-backed relationships, language capabilities/coverage, and diagnostics.
+- Separate language-adapter and framework-analyzer registries, a TypeScript/JavaScript adapter, and Tree-sitter WASM syntax adapters for Python, Java, Go, and Rust.
+- A bounded, cancellable scan-to-IR pipeline plus a worker-only result envelope that connects the IR to the Electron analysis worker/session and ID-validated main-process management.
+- A public desktop analysis response that retains legacy TypeScript/JavaScript detail records while adding per-language coverage and adapter diagnostics. The project-details UI displays capability status/evidence and labels the legacy detail tables as TypeScript/JavaScript-only.
+- A tested IR-to-graph compatibility projection. Graph generation now consumes the current IR, maps only evidence-backed files/supported symbols/imports/exports into the unchanged graph schema, and warns/marks partial when unsupported IR relationship types or required compatibility fields are omitted.
+- Desktop dependency checks for the Tree-sitter runtime and Python/Java/Go/Rust WASM grammar files; mixed-language emitted-worker and desktop workflow integration coverage.
+- The Phase 8 analysis-engine audit and current migration boundaries in [Analysis Engine](docs/ANALYSIS_ENGINE.md).
+
+### Limitations and follow-up
+
+- The existing graph schema/export remains `1.0.0` with a fixed node/edge vocabulary. The compatibility projection does not render the full IR relationship model; unsupported relationship types and symbols are reported.
+- The worker runs the legacy TypeScript/JavaScript pipeline and the IR pipeline sequentially, so TypeScript/JavaScript work is duplicated. Performance has not been measured or optimized.
+- The startup guard and emitted-worker test verify the compiled worker against installed npm package assets; no installer/ASAR packaging pipeline is configured or verified. Native Electron GUI/folder-picker E2E is also outstanding.
+- Framework analyzers, semantic/type-checking behavior, PHP/C#/Ruby/C/C++ adapters, capability/accuracy evaluation, performance measurements, impact analysis, and report writers remain unimplemented. Scanner labels alone are not parser support.
+
+### Verification
+
+- `npm test` passed: 42 Vitest files / 169 tests, 8 Angular spec files / 37 tests, emitted Electron worker smoke, and mixed-language desktop workflow. The worker smoke loaded the Python/Java/Go/Rust WASM grammars and projected an 18-node / 24-edge graph; the workflow scanned 9 fixture files across 5 language coverage rows and generated a 22-node / 32-edge graph with 1 cycle through worker/service/IPC/preload.
+- `npm run typecheck`, `npm run build`, `npm run lint`, `npm run format:check`, and `git diff --check` passed. Production Angular output retains non-fatal bundle/style budget warnings.
+- The Tree-sitter dependency guard and worker test verify the compiled worker with installed npm package assets, not an installer/ASAR distribution. Native Electron GUI/folder-picker E2E remains unverified.
+
 ## [Unreleased] — Phase 5 explicit graph generation and complete-graph explorer (target v0.5.0)
 
 ### Added

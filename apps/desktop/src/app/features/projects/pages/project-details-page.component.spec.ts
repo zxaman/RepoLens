@@ -5,7 +5,7 @@ import { By } from '@angular/platform-browser';
 import cytoscape from 'cytoscape';
 import { BehaviorSubject } from 'rxjs';
 import {
-  analysisResultSchema,
+  analysisResultWithCoverageSchema,
   DEFAULT_APP_SETTINGS,
   graphCycleReportSchema,
   graphGenerationReportSchema,
@@ -16,7 +16,7 @@ import {
   scanHistoryItemSchema,
   scanResultSchema,
   type AnalysisProgress,
-  type AnalysisResult,
+  type AnalysisResultWithCoverage,
   type GraphBuildProgress,
   type Project,
   type ScanHistoryItem,
@@ -106,7 +106,7 @@ const result: ScanResult = scanResultSchema.parse({
 const moduleSymbolId = 'src/index.ts#module';
 const renderSymbolId = 'src/index.ts#symbol:function:3:14';
 const importId = 'src/index.ts#import:static:1:1';
-const analysisResult: AnalysisResult = analysisResultSchema.parse({
+const analysisResult: AnalysisResultWithCoverage = analysisResultWithCoverageSchema.parse({
   analysisId: '7d707ca0-312b-4a6f-8950-8df3441d973a',
   scanId: result.id,
   projectId: project.id,
@@ -200,6 +200,36 @@ const analysisResult: AnalysisResult = analysisResultSchema.parse({
       filePath: 'src/index.ts',
       line: 4,
       column: 1,
+    },
+  ],
+  languageCoverage: [
+    {
+      language: 'python',
+      detectedFiles: 1,
+      parsedFiles: 1,
+      failedFiles: 0,
+      unsupportedFiles: 0,
+      skippedFiles: 0,
+      symbols: 1,
+      resolvedLocalImports: 0,
+      resolvedExternalImports: 0,
+      unresolvedImports: 0,
+      dynamicImports: 0,
+      extractedRelationships: 1,
+      capabilities: [
+        { capability: 'syntaxParsing', status: 'supported', evidenceLevel: 'syntax' },
+        { capability: 'functionCallDiscovery', status: 'unsupported', evidenceLevel: 'none' },
+      ],
+    },
+  ],
+  languageDiagnostics: [
+    {
+      code: 'SYNTAX_ERROR',
+      severity: 'warning',
+      message: 'Tree-sitter reported a syntax error node.',
+      language: 'python',
+      filePath: 'src/app.py',
+      line: 1,
     },
   ],
 });
@@ -574,10 +604,15 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     await component.startAnalysis();
     fixture.detectChanges();
     expect(analysisService.start).toHaveBeenCalledWith(project.id, result.id);
-    expect(page.textContent).toContain('TypeScript and JavaScript analysis');
+    expect(page.textContent).toContain('Language-aware analysis');
+    expect(page.textContent).toContain('Language-neutral coverage');
+    expect(page.textContent).toContain('python');
+    expect(page.textContent).toContain('functionCallDiscovery');
+    expect(page.textContent).toContain('Language adapter diagnostics');
+    expect(page.textContent).toContain('SYNTAX_ERROR');
     expect(page.textContent).toContain('renderPage');
     expect(page.textContent).toContain('./util');
-    expect(page.textContent).toContain('Dependencies');
+    expect(page.textContent).toContain('TypeScript/JavaScript dependencies');
     expect(page.textContent).toContain('UNRESOLVED_DEPENDENCY');
     expect(page.textContent).toContain('2');
     expect(analysisProgressListener).not.toBeNull();
@@ -899,6 +934,41 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     expect(explorer.mode()).toBe('search');
   });
 
+  it('allows graph generation when only the language-neutral adapters parsed source files', async () => {
+    const fixture = TestBed.createComponent(ProjectDetailsPageComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await vi.waitFor(() => expect(fixture.componentInstance.loading()).toBe(false));
+
+    const component = fixture.componentInstance;
+    const page = fixture.nativeElement as HTMLElement;
+    await component.startScan();
+    const pythonOnlyAnalysis = analysisResultWithCoverageSchema.parse({
+      ...analysisResult,
+      status: 'completed',
+      filesSelected: 0,
+      filesAnalyzed: 0,
+      filesSkipped: 0,
+      analyzedFiles: [],
+      symbols: [],
+      imports: [],
+      exports: [],
+      dependencies: [],
+      diagnostics: [],
+    });
+    analysisService.start = vi.fn(async () => pythonOnlyAnalysis);
+
+    await component.startAnalysis();
+    fixture.detectChanges();
+
+    expect(component.analyzedLanguageFiles()).toBe(1);
+    const graphButton = Array.from(page.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Generate dependency graph'),
+    );
+    expect(graphButton).toBeDefined();
+    expect(graphButton?.disabled).toBe(false);
+  });
+
   it('shows analysis progress, cancels an in-flight worker, and surfaces worker errors', async () => {
     const fixture = TestBed.createComponent(ProjectDetailsPageComponent);
     fixture.detectChanges();
@@ -910,9 +980,9 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
     await component.startScan();
     fixture.detectChanges();
 
-    let finishAnalysis: ((value: AnalysisResult) => void) | undefined;
+    let finishAnalysis: ((value: AnalysisResultWithCoverage) => void) | undefined;
     analysisService.start = vi.fn(
-      () => new Promise<AnalysisResult>((resolve) => (finishAnalysis = resolve)),
+      () => new Promise<AnalysisResultWithCoverage>((resolve) => (finishAnalysis = resolve)),
     );
     const startPromise = component.startAnalysis();
     fixture.detectChanges();
@@ -961,9 +1031,9 @@ describe('ProjectDetailsPageComponent scan and analysis UI', () => {
 
     const component = fixture.componentInstance;
     await component.startScan();
-    let finishAnalysis: ((value: AnalysisResult) => void) | undefined;
+    let finishAnalysis: ((value: AnalysisResultWithCoverage) => void) | undefined;
     analysisService.start = vi.fn(
-      () => new Promise<AnalysisResult>((resolve) => (finishAnalysis = resolve)),
+      () => new Promise<AnalysisResultWithCoverage>((resolve) => (finishAnalysis = resolve)),
     );
     const request = component.startAnalysis();
     params.next(convertToParamMap({ projectId: 'b1b2c3d4-e5f6-47a8-9012-abcdef123456' }));

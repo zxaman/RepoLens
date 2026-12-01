@@ -6,7 +6,7 @@ export interface LanguageDefinition {
   readonly extensions: readonly `.${string}`[];
 }
 
-/** Generic parser extension point for additional language-specific frontends. */
+/** Generic parser extension point retained for consumers of the Phase 4 parser contract. */
 export interface LanguageParser<TSyntaxTree> {
   readonly language: LanguageDefinition;
   parse(filePath: string, sourceText: string): Promise<TSyntaxTree>;
@@ -17,8 +17,27 @@ export interface LanguageAnalyzer<TResult> extends Analyzer<TResult> {
   readonly language: LanguageDefinition;
 }
 
+export { LanguageAdapterRegistry, FrameworkAnalyzerRegistry } from './adapter-registry.js';
+export {
+  createDefaultFrameworkAnalyzerRegistry,
+  createDefaultLanguageAdapterRegistry,
+} from './default-registries.js';
+export { TreeSitterLanguageAdapter } from './tree-sitter-language-adapter.js';
+export { TypeScriptJavaScriptAdapter } from './typescript-language-adapter.js';
 export { TypeScriptParser } from './typescript-parser.js';
 export type {
+  FrameworkAnalyzer,
+  FrameworkAnalyzerContext,
+  FrameworkAnalyzerResult,
+  LanguageAdapter,
+  LanguageAdapterDiagnostic,
+  LanguageAdapterSourceContext,
+  LanguageDependencyContext,
+  LanguageDependencyResolution,
+  LanguageExportDraft,
+  LanguageImportDraft,
+  LanguageRelationshipDraft,
+  LanguageSymbolDraft,
   ParsedDiagnostic,
   ParsedExport,
   ParsedImport,

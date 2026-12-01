@@ -1,57 +1,76 @@
-# Phase 4 static analysis
+# Static analysis
 
-RepoLens static analysis is an explicit, local-only follow-up to a project scan. It consumes the validated `ScanResult` already held in memory; it does not launch another scan or reload a saved scan summary. Static analysis is available in the desktop application after a scan has returned an inventory.
+RepoLens static analysis is an explicit, local-only follow-up to a project scan. It consumes the validated `ScanResult` already held in Electron main memory; it does not launch another scan or substitute a saved scan summary. Source text stays in the analysis worker and is discarded after processing.
 
-## What is analyzed
+## Current language coverage
 
-The built-in parser uses the TypeScript Compiler API to parse scanned TypeScript, TSX, JavaScript, and JSX files. It extracts syntax-level records for:
+The desktop worker currently runs two bounded passes over the same validated scan:
 
-- module, class, function, method, property, variable, parameter, interface, type, enum, namespace, and related symbols, with project-relative source locations and parent/export information; Angular classes are tagged as components or services only when their class declaration has a real `Component`/`Injectable` decorator imported from `@angular/core` (including aliases and namespace imports);
-- static, type-only, dynamic, CommonJS, and re-export import forms and their bindings;
-- named, default, star, namespace, CommonJS, and assignment exports;
-- dependency classifications for local modules, TypeScript path aliases, external package-style specifiers, and unresolved paths;
-- parser, configuration, file-read, scan-incomplete, and result-limit diagnostics.
+1. The established TypeScript/JavaScript analyzer, which backs the detailed symbol/import/export/dependency/diagnostic tables and retains its existing TypeScript config/path-mapping behavior.
+2. The versioned language-neutral Analysis IR pipeline, which feeds per-language coverage and the graph compatibility projection.
 
-This is syntax extraction, not type checking, program execution, general framework discovery, or graph construction. The downstream Phase 5 graph engine uses the resulting evidence to build a local import graph; it does not infer runtime calls, inheritance, API routes, or database models. Angular component/service tags are syntax-level classifications tied to actual imported `@angular/core` decorators, not package-wide framework detection. RepoLens does not load project plugins, evaluate `tsconfig`/package scripts, install packages, or follow imports into `node_modules`. Dependency resolution is intentionally restricted to inventoried source/JSON paths; it does not prove that an external package is installed or used at runtime. TypeScript `paths` matching prefers the most-specific unique pattern and then `baseUrl`; ambiguous paths are left unresolved rather than guessed. Scanned `tsconfig.json` and `tsconfig.*.json` files are considered only when present in the validated scan inventory. Local relative `extends` chains are followed only when their parent config is also inventoried; package, absolute, out-of-project, missing, cyclic, and over-depth inheritance is not followed and produces a diagnostic. Inherited path mappings keep the project-relative base of the configuration where they were declared.
+These passes run sequentially. TypeScript/JavaScript source is parsed by both; work has not yet been deduplicated or performance-measured.
+
+| Language                        | Parser                  | Current evidence and boundaries                                                                                                                                                                 |
+| ------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript / JavaScript         | TypeScript Compiler API | Syntax-level symbols, imports, exports, diagnostics, and bounded local/alias/external/unresolved resolution. Existing detail tables are still sourced from the legacy TypeScript-shaped result. |
+| Python                          | Tree-sitter WASM        | Syntax-level classes/functions, static import forms, and bounded module-path/manifest resolution.                                                                                               |
+| Java                            | Tree-sitter WASM        | Syntax-level classes/interfaces/records/enums/methods/constructors, static imports, and bounded module-path/manifest resolution.                                                                |
+| Go                              | Tree-sitter WASM        | Syntax-level structs/interfaces/functions/methods, package imports, exported-name evidence, and bounded module-path/manifest resolution.                                                        |
+| Rust                            | Tree-sitter WASM        | Syntax-level structs/enums/traits/modules/functions, `use`/module declarations, visibility evidence, and selected same-file trait relationships.                                                |
+| Other detected source languages | No registered parser    | Shown as unsupported/skipped in coverage; scanner detection alone is not parser support.                                                                                                        |
+
+All adapters report capability status and evidence level. They are syntax-level and do not type-check or execute project code. Framework-analyzer registry is intentionally empty; framework support is not inferred from package presence or a reserved graph category. See [Analysis Engine](ANALYSIS_ENGINE.md) for the original audit and precise adapter/relationship limits.
+
+## Graph compatibility boundary
+
+Graph generation consumes the current validated IR through `projectAnalysisIRToGraphInput`, a tested compatibility projection into the existing graph engine input. The graph DTO/export schema remains version `1.0.0` with its fixed node/edge vocabulary. The projection preserves scanned file paths, maps graph-supported symbols, and carries imports/exports only when required evidence is present. Resolved-local imports require a validated in-IR target; external imports require an adapter-provided package identifier. Unresolved, dynamic, unsupported, or missing-evidence imports never become resolved local edges.
+
+`CONTAINS` is rebuilt from source-file and symbol-parent records. Resolved local imports require a resolved IR target; the existing TypeScript resolver may also preserve a unique, scanned `tsconfig` path-alias resolution when the same source path/specifier and target are present in the validated legacy result and included IR inventory. Current graph schema cannot represent other IR relation types (for example, `IMPLEMENTS`, `EXTENDS`, and calls); those types are reported as omitted, and the graph report is partial rather than silently relabeling them. IR symbols outside the established graph node vocabulary are not emitted as graph nodes and are reported. The renderer continues to consume the existing graph DTOs. This is an explicit interoperability boundary, not a migration to a general-purpose IR graph renderer.
+
+## Worker, IPC, and renderer
+
+The Electron worker validates its request, reads only normalized paths from the scan inventory beneath the registered project root, and returns a strict worker-only envelope containing the legacy result and full Analysis IR. The worker session and analysis-management service revalidate both IDs/contracts and retain the IR in a separate bounded 50-project LRU. The renderer receives only the legacy detail result plus bounded `languageCoverage` and `languageDiagnostics`; it does not receive the full IR or source contents. Scan history remains summary-only.
+
+Project details shows detected/parsed/failed/unsupported/skipped counts, import-resolution counts, adapter capabilities/evidence/notes, and language-adapter diagnostics. Its existing detailed tables are explicitly labeled TypeScript/JavaScript compatibility data. Graph generation is enabled when at least one registered language adapter parsed a file, even if the legacy TypeScript/JavaScript analyzer found no files.
 
 ## Bounds and execution
 
-Analysis runs in an Electron worker thread. The main process passes the trusted project root plus the scan result; the worker validates the request and result against shared Zod schemas. The filesystem adapter accepts only normalized relative paths in that result, checks containment under the registered root, and uses the scanner's safe file-read implementation. Each source read is capped by both the 1 MiB limit and the file size recorded in the scan; if a source/configuration file has grown beyond its scan-time size, RepoLens skips it with a diagnostic. This keeps aggregate source/config reads within the inventory-based budgets even if files change between scan and analysis. The adapter cannot read arbitrary paths supplied by the renderer. Source text stays in the worker and is discarded when work finishes; it is never returned, logged, or persisted.
+Both passes use the worker's scan-inventory-scoped filesystem adapter. The main process passes the trusted root and validated scan; paths are normalized, allowlisted against that scan, and checked for containment. Reads are capped by the recorded scan-time size and per-file byte limit. The worker never accepts arbitrary renderer paths. Progress includes a `language-analysis` phase; cancellation is passed to both pipelines and incomplete IR is not treated as completed analysis.
 
-The core analysis limits are:
+The legacy TypeScript/JavaScript pass retains its established bounds:
 
-| Limit                                                        |                                                    Maximum |
-| ------------------------------------------------------------ | ---------------------------------------------------------: |
-| Concurrent source-file parses                                |                                                          4 |
-| Eligible source files selected                               |                                                     10,000 |
-| Bytes per source file                                        |                  1 MiB (also capped at its scan-time size) |
-| Total source bytes considered                                |                                                     32 MiB |
-| Symbols                                                      |                                                     50,000 |
-| Imports, exports, or dependencies in any output list         |                                                     50,000 |
-| Import bindings across the full result                       |                                                     50,000 |
-| Export-to-symbol links across the full result                |                                                     50,000 |
-| Parser import/export work before resolution                  | 50,000 combined, plus at most 3 concurrent in-flight files |
-| Diagnostics                                                  |                                                      2,000 |
-| Scanned `tsconfig.json` / `tsconfig.*.json` files considered |                                                        100 |
-| Bytes per TypeScript config file                             |                512 KiB (also capped at its scan-time size) |
-| Total TypeScript config bytes read                           |                                                      4 MiB |
-| TypeScript path mappings used across scanned configs         |                                                        256 |
-| `baseUrl` length                                             |                                                1,024 chars |
-| Local `extends` path length                                  |                                                1,024 chars |
-| Local `extends` chain depth                                  |                                                         16 |
+| Limit                                            |                              Maximum |
+| ------------------------------------------------ | -----------------------------------: |
+| Concurrent source parses                         |                                    4 |
+| Eligible source files                            |                               10,000 |
+| Bytes per source file                            | 1 MiB, also capped at scan-time size |
+| Total source bytes                               |                               32 MiB |
+| Symbols                                          |                               50,000 |
+| Imports, exports, or dependencies per list       |                               50,000 |
+| Import bindings / export-symbol links            |                          50,000 each |
+| Diagnostics                                      |                                2,000 |
+| Scanned TypeScript config files                  |                                  100 |
+| Bytes per config / total config bytes            |                      512 KiB / 4 MiB |
+| TypeScript path mappings / local `extends` depth |                             256 / 16 |
 
-Files outside a limit are skipped or bounded with diagnostics. These limits cap source/config reads and AST/result work; Phase 3 scanning still has no total file/directory-count ceiling, so the full `ScanResult` and its IPC/worker handoff can scale with a very large repository before analysis limits apply. Analysis reports `completed`, `partial`, `cancelled`, or `failed`; a cancelled scan can still be analyzed from its available inventory, with an `SCAN_INCOMPLETE` diagnostic. Cancellation is cooperative and is observed between asynchronous read/parse work. Progress and cancellation are scoped to an analysis ID and the scan ID it consumes.
+The IR pass applies the same source-file, source-byte, parse-concurrency, symbol, and diagnostic limits, plus at most 100 package manifests (512 KiB each / 4 MiB total), 100,000 relationships, 64 coverage rows, 10,000 source-file records, and bounded metadata fields. Local targets must exist in the validated scan and remain within the included-file limit. Records excluded by these limits are counted/reported as skipped or partial; omitted records are never represented as resolved edges.
+
+Phase 3 scanning still has no total file/directory-count ceiling. A very large scan inventory can therefore consume memory and worker-transfer time before analysis limits apply. The two passes also repeat source reads/parsing for TypeScript/JavaScript; no performance claim is made.
+
+The legacy resolver continues to use only inventoried source/JSON paths and bounded scanned `tsconfig.json` / `tsconfig.*.json` files. It follows only safe local relative `extends` chains (maximum depth 16), merges effective `baseUrl`/`paths`, and leaves ambiguous paths unresolved. The IR adapters use their own bounded evidence-based resolver; no adapter executes project code, installs dependencies, loads project plugins, evaluates scripts, or follows imports into `node_modules`.
 
 ## Renderer and data lifetime
 
-On project details, choose **Analyze scanned source** after a successful or cancelled scan. The page shows phase/progress, supports cancellation, and displays the result status and counts. Expand the symbols, imports, exports, dependencies, or diagnostics sections to inspect records; symbol search filters by name, kind, or path, and large tables are capped to the first 200 rows for display.
+On project details, choose **Analyze scanned source** after a scan has returned an inventory. The page shows progress, supports cancellation, and displays the combined result status. Expand **Language-neutral coverage** for per-language support. The legacy detailed symbol/import/export/dependency tables and their diagnostics remain explicitly TypeScript/JavaScript-only; language-adapter diagnostics and capabilities appear in separate sections. Long tables are capped to the first 200 rows for display.
 
-The full validated `ScanResult` needed by the analysis service and the `AnalysisResult` exist only in bounded application memory (up to 50 project entries). They are not written to JSON scan history, settings, or the project registry. Scan history remains summary-only. Navigating away clears the renderer's analysis result and requests cancellation of an in-flight analysis; the main process may retain the validated result for a later explicit graph-generation request. Closing the application discards all in-memory scan/analysis data. A generated graph remains in the main-process provider until replaced, disposed, expired, evicted, or the app closes. See [Graph Engine](GRAPH_ENGINE.md); no analysis-result or graph persistence/export-to-file is implemented.
+Full `ScanResult`, legacy analysis, and Analysis IR data remain in bounded application memory only. The API returns the existing analysis records plus coverage/diagnostics, not the full IR. Source text is not returned, persisted, or logged. Navigating away clears renderer state and requests cancellation of in-flight work; the main process may retain validated results for a later explicit graph-generation request. Closing the application discards these caches. Graphs are also transient. See [Graph Engine](GRAPH_ENGINE.md).
 
 ## Verification
 
-- `npm run test:unit` covers contracts, parser extraction, resolution, limits, cancellation, read failures, worker coordination, IPC, and preload validation.
-- `npm run test:angular --workspace=@repolens/desktop` covers the project-details analysis UI.
-- `npm run test:electron-workers` builds the Electron ESM entry points and runs both emitted worker files against a temporary synthetic TypeScript project. It verifies that the compiled worker paths under `apps/desktop/dist/electron/services/` load and that analysis consumes the exact `ScanResult` returned by the scan worker. This does not launch the Electron window or native folder picker.
+- `npm run test:unit` covers shared contracts, adapters, the scan-to-IR pipeline, IR-to-graph projection, legacy parser/resolution, cancellation/limits, worker coordination, graph management, IPC/preload, and the desktop dependency guard.
+- `npm run test:angular` covers the project-details analysis UI, capability/coverage display, progress, and cancellation.
+- `npm run test:electron-workers` rebuilds the emitted Electron worker, loads the Python/Java/Go/Rust WASM grammars from `@vscode/tree-sitter-wasm`, and checks a mixed-language worker fixture. It also exercises mixed-language coverage, explicit graph generation, and graph queries through the desktop workflow services and simulated IPC/preload bridge.
+- The startup dependency guard checks the installed Tree-sitter runtime and all four required grammar files. This verifies the compiled worker plus the local npm dependency tree; it is **not** a packaged installer/ASAR test and does not launch the native Electron GUI or folder picker.
 
-The Phase 4 analysis pipeline itself does not construct a graph. Phase 5 adds a separate explicit evidence-based in-memory graph-generation action with dependency traversal, paths, bounded neighborhoods, cycles/SCCs, metrics, and a project-details report panel. The Cytoscape explorer loads the complete validated graph through bounded snapshot pages, then supports a full-graph overview, path-derived Complete and Clustered Architecture modules, collapse/expand, Module Explorer navigation, focused category/custom/application-flow/search/neighborhood views, eight layouts, and SVG/PNG/JSON exports. Module-link aggregates come from filtered analyzer-emitted edges, and module exploration preserves master records. Search, custom selections, and neighborhoods remain capped; graph results are not persisted. It does not add persistent graph storage, general framework-specific discovery, impact analysis, GraphML, or AI; see [Graph Engine](GRAPH_ENGINE.md) for details.
+The graph remains a separate explicit action. Persistent graph storage, general framework analysis, semantic/type checking, impact analysis, GraphML, language-specific graph layouts, and a full IR-vocabulary renderer are not implemented.

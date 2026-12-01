@@ -2,11 +2,26 @@ import { describe, expect, it, vi } from 'vitest';
 import { verifyDesktopDependencies } from './desktop-dependencies.mjs';
 
 describe('desktop development dependencies', () => {
-  it('resolves Cytoscape and fCoSE before starting the renderer', () => {
-    const resolvePackage = vi.fn((packageName: string) => `/node_modules/${packageName}`);
+  it('resolves graph dependencies and the required Tree-sitter grammar assets', () => {
+    const resolvePackage = vi.fn((packageName: string) =>
+      packageName === '@vscode/tree-sitter-wasm'
+        ? '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.js'
+        : `/node_modules/${packageName}`,
+    );
+    const fileExists = vi.fn(() => true);
 
-    expect(() => verifyDesktopDependencies(resolvePackage)).not.toThrow();
-    expect(resolvePackage.mock.calls).toEqual([['cytoscape'], ['cytoscape-fcose']]);
+    expect(() => verifyDesktopDependencies(resolvePackage, fileExists)).not.toThrow();
+    expect(resolvePackage.mock.calls).toEqual([
+      ['cytoscape'],
+      ['cytoscape-fcose'],
+      ['@vscode/tree-sitter-wasm'],
+    ]);
+    expect(fileExists.mock.calls.map(([path]) => path)).toEqual([
+      '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-python.wasm',
+      '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-java.wasm',
+      '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-go.wasm',
+      '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-rust.wasm',
+    ]);
   });
 
   it('recommends reinstalling dependencies when fCoSE is missing', () => {
@@ -17,8 +32,21 @@ describe('desktop development dependencies', () => {
       return `/node_modules/${packageName}`;
     });
 
-    expect(() => verifyDesktopDependencies(resolvePackage)).toThrow(
+    expect(() => verifyDesktopDependencies(resolvePackage, () => true)).toThrow(
       /"cytoscape-fcose".*npm ci.*npm run dev:desktop/,
+    );
+  });
+
+  it('fails with an actionable message if a required grammar file is absent', () => {
+    const resolvePackage = vi.fn((packageName: string) =>
+      packageName === '@vscode/tree-sitter-wasm'
+        ? '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.js'
+        : `/node_modules/${packageName}`,
+    );
+    const fileExists = vi.fn((path: string) => !path.endsWith('tree-sitter-rust.wasm'));
+
+    expect(() => verifyDesktopDependencies(resolvePackage, fileExists)).toThrow(
+      /Tree-sitter WASM grammars.*"rust".*npm ci/,
     );
   });
 });

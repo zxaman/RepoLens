@@ -1,8 +1,12 @@
 import { Worker } from 'node:worker_threads';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analysisProgressSchema, analysisResultSchema, scanResultSchema } from '@repolens/shared';
-import type { AnalysisProgress, AnalysisResult, ScanResult } from '@repolens/shared';
+import {
+  analysisProgressSchema,
+  analysisWorkerResultSchema,
+  scanResultSchema,
+} from '@repolens/shared';
+import type { AnalysisProgress, AnalysisWorkerResult, ScanResult } from '@repolens/shared';
 import { safeErrorDetails } from './diagnostic-logging.js';
 
 const serviceDirectory = dirname(fileURLToPath(import.meta.url));
@@ -20,7 +24,7 @@ export interface AnalysisWorkerSession {
   run(
     input: WorkerAnalysisInput,
     onProgress: (progress: AnalysisProgress) => void,
-  ): Promise<AnalysisResult>;
+  ): Promise<AnalysisWorkerResult>;
   cancel(): void;
   terminate(): Promise<void>;
 }
@@ -41,9 +45,9 @@ export class ElectronAnalysisWorkerSession implements AnalysisWorkerSession {
   run(
     input: WorkerAnalysisInput,
     onProgress: (progress: AnalysisProgress) => void,
-  ): Promise<AnalysisResult> {
-    return new Promise<AnalysisResult>((resolveResult, rejectResult) => {
-      const finishResolve = (result: AnalysisResult): void => {
+  ): Promise<AnalysisWorkerResult> {
+    return new Promise<AnalysisWorkerResult>((resolveResult, rejectResult) => {
+      const finishResolve = (result: AnalysisWorkerResult): void => {
         if (this.settled) {
           return;
         }
@@ -79,7 +83,7 @@ export class ElectronAnalysisWorkerSession implements AnalysisWorkerSession {
           return;
         }
         if (value['type'] === 'result') {
-          const result = analysisResultSchema.safeParse(value['result']);
+          const result = analysisWorkerResultSchema.safeParse(value['result']);
           if (
             result.success &&
             result.data.analysisId === input.analysisId &&

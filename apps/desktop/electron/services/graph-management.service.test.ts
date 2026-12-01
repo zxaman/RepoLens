@@ -1,9 +1,12 @@
 import { InMemoryGraphProvider } from '@repolens/core';
 import {
+  ANALYSIS_IR_SCHEMA_VERSION,
+  analysisIRSchema,
   analysisResultSchema,
   graphExportJsonSchema,
   projectSchema,
   scanResultSchema,
+  type AnalysisIR,
   type AnalysisResult,
   type ScanResult,
 } from '@repolens/shared';
@@ -193,6 +196,156 @@ const analysis: AnalysisResult = analysisResultSchema.parse({
   diagnostics: [],
 });
 
+function toTestIR(result: AnalysisResult): AnalysisIR {
+  const paths = new Set(result.analyzedFiles);
+  for (const dependency of result.dependencies) {
+    if (dependency.resolvedPath !== undefined) paths.add(dependency.resolvedPath);
+  }
+  const selectedFileCount = Math.max(result.filesSelected, paths.size);
+  const sourceFiles: AnalysisIR['sourceFiles'][number][] = [...paths]
+    .sort()
+    .map((projectRelativePath) => ({
+      id: `file:${projectRelativePath}`,
+      projectRelativePath,
+      language: 'typescript',
+      extension: projectRelativePath.slice(projectRelativePath.lastIndexOf('.')) || '.ts',
+      fileType: 'source',
+      parserName: 'typescript-compiler-api',
+      parserVersion: '5.9.3',
+      analysisStatus: result.analyzedFiles.includes(projectRelativePath) ? 'analyzed' : 'skipped',
+      analysisMode: 'syntax',
+    }));
+  const fileId = (path: string): string => `file:${path}`;
+  const dependenciesByImportId = new Map(
+    result.dependencies.map((dependency) => [dependency.importId, dependency]),
+  );
+  const relationships: AnalysisIR['relationships'][number][] = result.imports.map((item) => {
+    const dependency = dependenciesByImportId.get(item.id);
+    const resolutionStatus =
+      dependency?.kind === 'local' || dependency?.kind === 'alias'
+        ? 'resolved-local'
+        : dependency?.kind === 'external-package'
+          ? 'resolved-external'
+          : item.kind === 'dynamic'
+            ? 'dynamic'
+            : 'unresolved';
+    return {
+      id: `ir:${item.id}`,
+      sourceId: fileId(item.filePath),
+      ...(dependency?.resolvedPath === undefined
+        ? {}
+        : { targetId: fileId(dependency.resolvedPath) }),
+      relationshipType: 'IMPORTS',
+      language: 'typescript',
+      sourceLocation: item.location,
+      evidence: ['fixture:static-import'],
+      confidence: 1,
+      resolutionStatus,
+      metadata: {
+        specifier: item.specifier,
+        importKind: item.kind,
+        isTypeOnly: item.isTypeOnly,
+        bindings: item.bindings.map((binding) => ({ ...binding })),
+        ...(dependency?.packageName === undefined ? {} : { packageName: dependency.packageName }),
+        ...(dependency?.reason === undefined ? {} : { reason: dependency.reason }),
+      },
+    };
+  });
+  for (const item of result.exports) {
+    const dependency =
+      item.dependencyId === undefined
+        ? undefined
+        : result.dependencies.find((candidate) => candidate.id === item.dependencyId);
+    const targets =
+      item.symbolIds.length > 0
+        ? item.symbolIds.map((targetId) => ({ targetId, status: 'resolved-local' as const }))
+        : [
+            {
+              ...(dependency?.resolvedPath === undefined
+                ? {}
+                : { targetId: fileId(dependency.resolvedPath) }),
+              status:
+                dependency?.kind === 'external-package'
+                  ? ('resolved-external' as const)
+                  : dependency?.resolvedPath !== undefined
+                    ? ('resolved-local' as const)
+                    : ('unresolved' as const),
+            },
+          ];
+    for (const [index, target] of targets.entries()) {
+      relationships.push({
+        id: `ir:export:${item.id}:${index}`,
+        sourceId: fileId(item.filePath),
+        ...(target.targetId === undefined ? {} : { targetId: target.targetId }),
+        relationshipType: 'EXPORTS',
+        language: 'typescript',
+        sourceLocation: item.location,
+        evidence: ['fixture:export'],
+        confidence: 1,
+        resolutionStatus: target.status,
+        metadata: {
+          name: item.name,
+          kind: item.kind,
+          isTypeOnly: item.isTypeOnly,
+          ...(item.source === undefined ? {} : { sourceSpecifier: item.source }),
+        },
+      });
+    }
+  }
+  const parsedFiles = result.filesAnalyzed;
+  const languageCoverage: AnalysisIR['coverage'][number] = {
+    language: 'typescript',
+    detectedFiles: selectedFileCount,
+    parsedFiles,
+    failedFiles: 0,
+    unsupportedFiles: 0,
+    skippedFiles: Math.max(0, selectedFileCount - parsedFiles),
+    symbols: result.symbols.length,
+    resolvedLocalImports: result.dependencies.filter(
+      (dependency) => dependency.kind === 'local' || dependency.kind === 'alias',
+    ).length,
+    resolvedExternalImports: result.dependencies.filter(
+      (dependency) => dependency.kind === 'external-package',
+    ).length,
+    unresolvedImports: result.dependencies.filter((dependency) => dependency.kind === 'unresolved')
+      .length,
+    dynamicImports: result.imports.filter((item) => item.kind === 'dynamic').length,
+    extractedRelationships: relationships.length,
+    capabilities: [],
+  };
+  return analysisIRSchema.parse({
+    schemaVersion: ANALYSIS_IR_SCHEMA_VERSION,
+    analysisId: result.analysisId,
+    scanId: result.scanId,
+    projectId: result.projectId,
+    status: result.status,
+    startedAt: result.startedAt,
+    completedAt: result.completedAt,
+    durationMs: result.durationMs,
+    sourceFiles,
+    symbols: result.symbols.map((symbol) => ({
+      id: symbol.id,
+      name: symbol.name,
+      kind: symbol.kind,
+      language: 'typescript',
+      sourceFileId: fileId(symbol.location.filePath),
+      startLine: symbol.location.startLine,
+      startColumn: symbol.location.startColumn,
+      endLine: symbol.location.endLine,
+      endColumn: symbol.location.endColumn,
+      ...(symbol.parentId === undefined ? {} : { parentSymbolId: symbol.parentId }),
+      exported: symbol.exported,
+      visibility: 'unknown',
+      ...(symbol.semanticRole === undefined
+        ? {}
+        : { metadata: { semanticRole: symbol.semanticRole } }),
+    })),
+    relationships,
+    coverage: [languageCoverage],
+    diagnostics: [],
+  });
+}
+
 function createService(
   projectLookup: () => Promise<typeof project | null> = async () => project,
   currentScan: ScanResult | null = scan,
@@ -205,6 +358,7 @@ function createService(
       id === projectId && requestedScanId === scanId ? currentScan : null,
     ),
   } as unknown as ScanManagementService;
+  const currentIR = currentAnalysis === null ? null : toTestIR(currentAnalysis);
   const analyses = {
     getLatestResult: vi.fn((id: string) => (id === projectId ? currentAnalysis : null)),
     getCurrentResult: vi.fn((id: string, requestedScanId: string, requestedAnalysisId: string) =>
@@ -212,6 +366,13 @@ function createService(
       currentAnalysis?.scanId === requestedScanId &&
       currentAnalysis.analysisId === requestedAnalysisId
         ? currentAnalysis
+        : null,
+    ),
+    getCurrentIR: vi.fn((id: string, requestedScanId: string, requestedAnalysisId: string) =>
+      id === projectId &&
+      currentIR?.scanId === requestedScanId &&
+      currentIR.analysisId === requestedAnalysisId
+        ? currentIR
         : null,
     ),
   } as unknown as AnalysisManagementService;
@@ -346,7 +507,7 @@ describe('graph management service', () => {
       externalDependencies: 1,
       warnings: expect.arrayContaining([
         expect.stringContaining('partial'),
-        expect.stringContaining('could not be analyzed'),
+        expect.stringContaining('unsupported, skipped, or failed'),
       ]),
     });
   });

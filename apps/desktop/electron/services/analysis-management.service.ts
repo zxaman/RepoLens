@@ -1,7 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { InMemoryGraphProvider } from '@repolens/core';
-import { analysisResultSchema } from '@repolens/shared';
-import type { AnalysisProgress, AnalysisResult } from '@repolens/shared';
+import {
+  analysisIRSchema,
+  analysisResultSchema,
+  analysisResultWithCoverageSchema,
+  analysisWorkerResultSchema,
+} from '@repolens/shared';
+import type {
+  AnalysisIR,
+  AnalysisProgress,
+  AnalysisResult,
+  AnalysisResultWithCoverage,
+} from '@repolens/shared';
 import type { ProjectManagementService } from './project-management.service.js';
 import { safeErrorDetails } from './diagnostic-logging.js';
 import { ServiceError } from './service-error.js';
@@ -31,6 +41,7 @@ export class AnalysisManagementService {
   private startingProjectId: string | null = null;
   private readonly removingProjectIds = new Set<string>();
   private readonly latestResults = new Map<string, AnalysisResult>();
+  private readonly latestIRs = new Map<string, AnalysisIR>();
 
   constructor(
     private readonly projects: ProjectManagementService,
@@ -44,7 +55,7 @@ export class AnalysisManagementService {
     projectId: string,
     scanId: string,
     progressSink: AnalysisProgressSink,
-  ): Promise<AnalysisResult> {
+  ): Promise<AnalysisResultWithCoverage> {
     if (
       this.startingAnalysis ||
       this.activeAnalysis !== null ||
@@ -81,6 +92,7 @@ export class AnalysisManagementService {
       }
 
       this.latestResults.delete(projectId);
+      this.latestIRs.delete(projectId);
       this.graphProvider.disposeProject(projectId);
 
       try {
@@ -121,16 +133,33 @@ export class AnalysisManagementService {
         scan,
       };
       try {
-        const result = analysisResultSchema.parse(await worker.run(input, progressSink));
+        const workerResult = analysisWorkerResultSchema.parse(
+          await worker.run(input, progressSink),
+        );
+        const { analysisIR: untrustedIR, ...legacyResult } = workerResult;
+        const result = analysisResultSchema.parse(legacyResult);
+        const ir = analysisIRSchema.parse(untrustedIR);
         if (
           result.analysisId !== analysisId ||
           result.projectId !== projectId ||
-          result.scanId !== scanId
+          result.scanId !== scanId ||
+          ir.analysisId !== analysisId ||
+          ir.projectId !== projectId ||
+          ir.scanId !== scanId
         ) {
           throw new Error('The analysis worker returned results for a different operation.');
         }
-        this.retainLatestResult(projectId, result);
-        return result;
+        const combinedResult = analysisResultSchema.parse({
+          ...result,
+          status: combineAnalysisStatuses(result.status, ir.status),
+        });
+        this.retainLatestResult(projectId, combinedResult);
+        this.retainLatestIR(projectId, ir);
+        return analysisResultWithCoverageSchema.parse({
+          ...combinedResult,
+          languageCoverage: ir.coverage,
+          languageDiagnostics: ir.diagnostics,
+        });
       } catch (error) {
         console.error(
           'RepoLens could not finalize static analysis.',
@@ -161,6 +190,7 @@ export class AnalysisManagementService {
     const parsed = analysisResultSchema.safeParse(result);
     if (!parsed.success || parsed.data.projectId !== projectId) {
       this.latestResults.delete(projectId);
+      this.latestIRs.delete(projectId);
       return null;
     }
     this.latestResults.delete(projectId);
@@ -177,12 +207,43 @@ export class AnalysisManagementService {
         break;
       }
       this.latestResults.delete(oldestProjectId);
+      this.latestIRs.delete(oldestProjectId);
+    }
+  }
+
+  private retainLatestIR(projectId: string, result: AnalysisIR): void {
+    this.latestIRs.delete(projectId);
+    this.latestIRs.set(projectId, result);
+    while (this.latestIRs.size > MAX_IN_MEMORY_ANALYSES) {
+      const oldestProjectId = this.latestIRs.keys().next().value;
+      if (oldestProjectId === undefined) break;
+      this.latestIRs.delete(oldestProjectId);
     }
   }
 
   getCurrentResult(projectId: string, scanId: string, analysisId: string): AnalysisResult | null {
     const result = this.getLatestResult(projectId);
     return result?.scanId === scanId && result.analysisId === analysisId ? result : null;
+  }
+
+  getCurrentIR(projectId: string, scanId: string, analysisId: string): AnalysisIR | null {
+    const result = this.getCurrentResult(projectId, scanId, analysisId);
+    if (result === null) return null;
+    const ir = this.latestIRs.get(projectId);
+    if (ir === undefined) return null;
+    const parsed = analysisIRSchema.safeParse(ir);
+    if (
+      !parsed.success ||
+      parsed.data.projectId !== projectId ||
+      parsed.data.scanId !== scanId ||
+      parsed.data.analysisId !== analysisId
+    ) {
+      this.latestIRs.delete(projectId);
+      return null;
+    }
+    this.latestIRs.delete(projectId);
+    this.latestIRs.set(projectId, parsed.data);
+    return parsed.data;
   }
 
   async cancel(analysisId: string): Promise<{ readonly cancelled: true }> {
@@ -210,12 +271,14 @@ export class AnalysisManagementService {
     try {
       const result = await removeRegistration();
       this.latestResults.delete(projectId);
+      this.latestIRs.delete(projectId);
       this.graphProvider.disposeProject(projectId);
       return result;
     } catch (error) {
       try {
         if ((await this.projects.getById(projectId)) === null) {
           this.latestResults.delete(projectId);
+          this.latestIRs.delete(projectId);
           this.graphProvider.disposeProject(projectId);
         }
       } catch {
@@ -226,4 +289,14 @@ export class AnalysisManagementService {
       this.removingProjectIds.delete(projectId);
     }
   }
+}
+
+function combineAnalysisStatuses(
+  legacyStatus: AnalysisResult['status'],
+  irStatus: AnalysisIR['status'],
+): AnalysisResult['status'] {
+  if (legacyStatus === 'failed' || irStatus === 'failed') return 'failed';
+  if (legacyStatus === 'cancelled' || irStatus === 'cancelled') return 'cancelled';
+  if (legacyStatus === 'partial' || irStatus === 'partial') return 'partial';
+  return 'completed';
 }

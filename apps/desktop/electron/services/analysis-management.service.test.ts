@@ -1,10 +1,14 @@
 import { buildProjectGraph, InMemoryGraphProvider } from '@repolens/core';
 import {
+  ANALYSIS_IR_SCHEMA_VERSION,
+  analysisIRSchema,
   analysisResultSchema,
+  analysisWorkerResultSchema,
   projectSchema,
   scanResultSchema,
   type AnalysisProgress,
   type AnalysisResult,
+  type AnalysisWorkerResult,
   type Project,
   type ScanResult,
 } from '@repolens/shared';
@@ -68,7 +72,7 @@ const scan: ScanResult = scanResultSchema.parse({
 class ControlledAnalysisWorker implements AnalysisWorkerSession {
   private input: WorkerAnalysisInput | null = null;
   private resolveStarted: ((value: WorkerAnalysisInput) => void) | null = null;
-  private resolveResult: ((result: AnalysisResult) => void) | null = null;
+  private resolveResult: ((result: AnalysisWorkerResult) => void) | null = null;
   private done = false;
   readonly started = new Promise<WorkerAnalysisInput>((resolve) => {
     this.resolveStarted = resolve;
@@ -88,7 +92,7 @@ class ControlledAnalysisWorker implements AnalysisWorkerSession {
   run(
     input: WorkerAnalysisInput,
     onProgress: (progress: AnalysisProgress) => void,
-  ): Promise<AnalysisResult> {
+  ): Promise<AnalysisWorkerResult> {
     this.input = input;
     this.resolveStarted?.(input);
     this.progress.mockImplementation(onProgress);
@@ -101,7 +105,7 @@ class ControlledAnalysisWorker implements AnalysisWorkerSession {
       filesProcessed: 0,
       currentPath: 'src/index.ts',
     });
-    return new Promise<AnalysisResult>((resolve) => {
+    return new Promise<AnalysisWorkerResult>((resolve) => {
       this.resolveResult = resolve;
     });
   }
@@ -114,24 +118,28 @@ class ControlledAnalysisWorker implements AnalysisWorkerSession {
       return;
     }
     this.done = true;
+    const legacyResult = analysisResultSchema.parse({
+      analysisId: this.input.analysisId,
+      scanId: this.input.scanId,
+      projectId: this.input.projectId,
+      status,
+      startedAt: '2026-11-27T00:00:00.000Z',
+      completedAt: '2026-11-27T00:00:01.000Z',
+      durationMs: 1_000,
+      filesSelected: 1,
+      filesAnalyzed: analyzedFiles.length,
+      filesSkipped: 1 - analyzedFiles.length,
+      analyzedFiles: [...analyzedFiles],
+      symbols: [],
+      imports: [],
+      exports: [],
+      dependencies: [],
+      diagnostics: [],
+    });
     this.resolveResult(
-      analysisResultSchema.parse({
-        analysisId: this.input.analysisId,
-        scanId: this.input.scanId,
-        projectId: this.input.projectId,
-        status,
-        startedAt: '2026-11-27T00:00:00.000Z',
-        completedAt: '2026-11-27T00:00:01.000Z',
-        durationMs: 1_000,
-        filesSelected: 1,
-        filesAnalyzed: analyzedFiles.length,
-        filesSkipped: 1 - analyzedFiles.length,
-        analyzedFiles: [...analyzedFiles],
-        symbols: [],
-        imports: [],
-        exports: [],
-        dependencies: [],
-        diagnostics: [],
+      analysisWorkerResultSchema.parse({
+        ...legacyResult,
+        analysisIR: irForLegacyResult(legacyResult),
       }),
     );
   }
@@ -160,6 +168,51 @@ function createServices(
     projects,
     scans,
   };
+}
+
+function irForLegacyResult(result: AnalysisResult) {
+  const sourceFiles = result.analyzedFiles.map((projectRelativePath) => ({
+    id: `file:${projectRelativePath}`,
+    projectRelativePath,
+    language: 'typescript',
+    extension: projectRelativePath.slice(projectRelativePath.lastIndexOf('.')) || '.ts',
+    fileType: 'source' as const,
+    parserName: 'typescript-compiler-api',
+    parserVersion: '5.9.3',
+    analysisStatus: 'analyzed' as const,
+    analysisMode: 'syntax' as const,
+  }));
+  return analysisIRSchema.parse({
+    schemaVersion: ANALYSIS_IR_SCHEMA_VERSION,
+    analysisId: result.analysisId,
+    scanId: result.scanId,
+    projectId: result.projectId,
+    status: result.status,
+    startedAt: result.startedAt,
+    completedAt: result.completedAt,
+    durationMs: result.durationMs,
+    sourceFiles,
+    symbols: [],
+    relationships: [],
+    coverage: [
+      {
+        language: 'typescript',
+        detectedFiles: result.filesSelected,
+        parsedFiles: result.filesAnalyzed,
+        failedFiles: 0,
+        unsupportedFiles: 0,
+        skippedFiles: result.filesSkipped,
+        symbols: 0,
+        resolvedLocalImports: 0,
+        resolvedExternalImports: 0,
+        unresolvedImports: 0,
+        dynamicImports: 0,
+        extractedRelationships: 0,
+        capabilities: [],
+      },
+    ],
+    diagnostics: [],
+  });
 }
 
 function singleFileAnalysis(analysisId: string): AnalysisResult {
@@ -217,6 +270,13 @@ describe('analysis management service', () => {
       scanId,
       projectId,
       status: 'cancelled',
+      languageCoverage: [expect.objectContaining({ language: 'typescript', detectedFiles: 1 })],
+      languageDiagnostics: [],
+    });
+    expect(service.getCurrentIR(projectId, scanId, input.analysisId)).toMatchObject({
+      schemaVersion: ANALYSIS_IR_SCHEMA_VERSION,
+      analysisId: input.analysisId,
+      status: 'cancelled',
     });
     expect(worker.terminate).toHaveBeenCalledOnce();
     await expect(service.removeProject(projectId, async () => 'removed')).resolves.toBe('removed');
@@ -252,7 +312,17 @@ describe('analysis management service', () => {
     const result = await request;
     expect(result.analysisId).toBe(input.analysisId);
     expect(graphProvider.get(projectId)).toBeNull();
-    expect(service.getCurrentResult(projectId, scanId, input.analysisId)).toEqual(result);
+    expect(service.getCurrentResult(projectId, scanId, input.analysisId)).toMatchObject({
+      analysisId: input.analysisId,
+      scanId,
+      projectId,
+      status: 'completed',
+      analyzedFiles: ['src/index.ts'],
+    });
+    expect(service.getCurrentIR(projectId, scanId, input.analysisId)).toMatchObject({
+      analysisId: input.analysisId,
+      schemaVersion: ANALYSIS_IR_SCHEMA_VERSION,
+    });
 
     const generation = await graphService.generate(projectId, scanId, input.analysisId);
     expect(generation.status).toBe('completed');

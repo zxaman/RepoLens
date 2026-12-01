@@ -42,6 +42,7 @@ export const analysisPhaseSchema = z.enum([
   'reading',
   'parsing',
   'resolving',
+  'language-analysis',
   'finalizing',
 ]);
 export const analysisSymbolKindSchema = z.enum([

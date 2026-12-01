@@ -1,4 +1,5 @@
-import type { AnalysisProgress, AnalysisResult } from '../schemas/analysis.schema.js';
+import type { AnalysisProgress } from '../schemas/analysis.schema.js';
+import type { AnalysisResultWithCoverage } from '../schemas/analysis-ir.schema.js';
 import type {
   GraphBuildProgress,
   GraphCycleQuery,
@@ -58,7 +59,7 @@ export interface RepoLensAPI {
     getLatest(projectId: string): Promise<Result<ScanHistoryItem | null>>;
   };
   readonly analysis: {
-    start(projectId: string, scanId: string): Promise<Result<AnalysisResult>>;
+    start(projectId: string, scanId: string): Promise<Result<AnalysisResultWithCoverage>>;
     cancel(analysisId: string): Promise<Result<{ readonly cancelled: true }>>;
     onProgress(callback: (progress: AnalysisProgress) => void): () => void;
   };
