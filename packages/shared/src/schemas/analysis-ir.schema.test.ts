@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { analysisIRSchema, type AnalysisIR } from './analysis-ir.schema.js';
+import {
+  analysisIRSchema,
+  analysisResultWithCoverageSchema,
+  analysisWorkerResultSchema,
+  type AnalysisIR,
+} from './analysis-ir.schema.js';
 
 const minimalIr: AnalysisIR = {
   schemaVersion: '1.0.0',
@@ -91,6 +96,25 @@ const minimalIr: AnalysisIR = {
   diagnostics: [],
 };
 
+const legacyResult = {
+  analysisId: minimalIr.analysisId,
+  scanId: minimalIr.scanId,
+  projectId: minimalIr.projectId,
+  status: 'completed' as const,
+  startedAt: minimalIr.startedAt,
+  completedAt: minimalIr.completedAt,
+  durationMs: minimalIr.durationMs,
+  filesSelected: 1,
+  filesAnalyzed: 1,
+  filesSkipped: 0,
+  analyzedFiles: ['src/app.py'],
+  symbols: [],
+  imports: [],
+  exports: [],
+  dependencies: [],
+  diagnostics: [],
+};
+
 describe('versioned common analysis IR schema', () => {
   it('validates language-neutral records with bounded language-specific metadata', () => {
     expect(analysisIRSchema.parse(minimalIr)).toEqual(minimalIr);
@@ -148,5 +172,24 @@ describe('versioned common analysis IR schema', () => {
         ],
       }),
     ).toThrow();
+  });
+
+  it('validates the worker envelope and keeps the renderer-facing coverage boundary explicit', () => {
+    const workerResult = { ...legacyResult, analysisIR: minimalIr };
+    expect(analysisWorkerResultSchema.parse(workerResult)).toEqual(workerResult);
+    expect(() =>
+      analysisWorkerResultSchema.parse({
+        ...workerResult,
+        analysisIR: { ...minimalIr, projectId: 'a8f3ae28-318c-45ec-a2e5-3e8e3cb91be4' },
+      }),
+    ).toThrow();
+
+    const rendererResult = {
+      ...legacyResult,
+      languageCoverage: minimalIr.coverage,
+      languageDiagnostics: minimalIr.diagnostics,
+    };
+    expect(analysisResultWithCoverageSchema.parse(rendererResult)).toEqual(rendererResult);
+    expect(() => analysisResultWithCoverageSchema.parse(legacyResult)).toThrow();
   });
 });

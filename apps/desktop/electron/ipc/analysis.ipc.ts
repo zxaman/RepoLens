@@ -1,9 +1,9 @@
 import {
   analysisProgressSchema,
-  analysisResultSchema,
+  analysisResultWithCoverageSchema,
   failureResult,
   successResult,
-  type AnalysisResult,
+  type AnalysisResultWithCoverage,
   type AppError,
   type Result,
 } from '@repolens/shared';
@@ -30,13 +30,13 @@ export function registerAnalysisIpc(
     analysisStartPayloadSchema,
     (payload, event) =>
       safely('static analysis', async () =>
-        analysisResultSchema.parse(
+        analysisResultWithCoverageSchema.parse(
           await analyses.start(payload.projectId, payload.scanId, (progress) =>
             sendProgressToSender(event, progress),
           ),
         ),
       ),
-    invalidPayloadAsResult<AnalysisResult>(),
+    invalidPayloadAsResult<AnalysisResultWithCoverage>(),
   );
   registerValidatedHandler(
     ipcMain,

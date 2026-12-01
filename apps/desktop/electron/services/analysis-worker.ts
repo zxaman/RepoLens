@@ -1,10 +1,16 @@
 import { parentPort } from 'node:worker_threads';
 import { isAbsolute } from 'node:path';
-import { analysisResultSchema, scanResultSchema } from '@repolens/shared';
-import type { AnalysisProgress, ScanResult } from '@repolens/shared';
+import {
+  ANALYSIS_IR_SCHEMA_VERSION,
+  analysisIRSchema,
+  analysisResultSchema,
+  analysisWorkerResultSchema,
+  scanResultSchema,
+} from '@repolens/shared';
+import type { AnalysisIR, AnalysisProgress, AnalysisResult, ScanResult } from '@repolens/shared';
 import { z } from 'zod';
-import { analyzeScan } from '@repolens/core';
-import { TypeScriptParser } from '@repolens/language-support';
+import { analyzeScan, analyzeScanToIR } from '@repolens/core';
+import { createDefaultLanguageAdapterRegistry, TypeScriptParser } from '@repolens/language-support';
 import { NodeAnalysisFileSystem } from './node-analysis-file-system.js';
 import { safeErrorDetails } from './diagnostic-logging.js';
 
@@ -83,18 +89,81 @@ async function runAnalysis(message: StartMessage, abortController: AbortControll
 
   try {
     const allowedPaths = new Set(message.scan.files.map((file) => file.relativePath));
-    const result = await analyzeScan({
+    const fileSystem = new NodeAnalysisFileSystem(message.rootPath, allowedPaths);
+    let legacyFinalizingProgress: AnalysisProgress | null = null;
+    const reportLegacyProgress = (progress: AnalysisProgress): void => {
+      if (progress.phase === 'finalizing') {
+        legacyFinalizingProgress = progress;
+        return;
+      }
+      reportProgress(progress);
+    };
+    const legacyResult = analysisResultSchema.parse(
+      await analyzeScan({
+        analysisId: message.analysisId,
+        scan: message.scan,
+        fileSystem,
+        parsers: [new TypeScriptParser()],
+        signal: abortController.signal,
+        onProgress: reportLegacyProgress,
+      }),
+    );
+
+    reportProgress({
       analysisId: message.analysisId,
-      scan: message.scan,
-      fileSystem: new NodeAnalysisFileSystem(message.rootPath, allowedPaths),
-      parsers: [new TypeScriptParser()],
-      signal: abortController.signal,
-      onProgress: reportProgress,
+      projectId: message.projectId,
+      scanId: message.scanId,
+      phase: 'language-analysis',
+      filesTotal: message.scan.sourceFiles,
+      filesProcessed: 0,
     });
+    let analysisIR: AnalysisIR;
+    try {
+      analysisIR = await analyzeScanToIR({
+        analysisId: message.analysisId,
+        scan: message.scan,
+        fileSystem,
+        adapters: createDefaultLanguageAdapterRegistry().list(),
+        signal: abortController.signal,
+        onProgress: (progress) =>
+          reportProgress({
+            analysisId: message.analysisId,
+            projectId: message.projectId,
+            scanId: message.scanId,
+            phase: 'language-analysis',
+            filesTotal: progress.filesTotal,
+            filesProcessed: progress.filesProcessed,
+            ...(progress.currentPath === undefined ? {} : { currentPath: progress.currentPath }),
+          }),
+      });
+    } catch (error) {
+      if (!abortController.signal.aborted) {
+        console.error(
+          'RepoLens could not produce the language-neutral analysis IR.',
+          safeErrorDetails(error, [message.rootPath]),
+        );
+      }
+      analysisIR = createFallbackIR(message, legacyResult, abortController.signal.aborted);
+    }
+
     if (pendingProgress !== null) {
       postMessage({ type: 'progress', progress: pendingProgress });
+      pendingProgress = null;
     }
-    postMessage({ type: 'result', result: analysisResultSchema.parse(result) });
+    reportProgress(
+      legacyFinalizingProgress ?? {
+        analysisId: message.analysisId,
+        projectId: message.projectId,
+        scanId: message.scanId,
+        phase: 'finalizing',
+        filesTotal: legacyResult.filesSelected,
+        filesProcessed: legacyResult.filesSelected,
+      },
+    );
+    postMessage({
+      type: 'result',
+      result: analysisWorkerResultSchema.parse({ ...legacyResult, analysisIR }),
+    });
   } catch (error) {
     console.error(
       'RepoLens static-analysis worker failed.',
@@ -107,6 +176,44 @@ async function runAnalysis(message: StartMessage, abortController: AbortControll
   } finally {
     parentPort?.close();
   }
+}
+
+function createFallbackIR(
+  message: StartMessage,
+  legacyResult: AnalysisResult,
+  wasCancelled: boolean,
+): AnalysisIR {
+  const completedAt = new Date().toISOString();
+  const status = wasCancelled
+    ? 'cancelled'
+    : legacyResult.status === 'failed'
+      ? 'failed'
+      : legacyResult.status === 'cancelled'
+        ? 'cancelled'
+        : 'partial';
+  return analysisIRSchema.parse({
+    schemaVersion: ANALYSIS_IR_SCHEMA_VERSION,
+    analysisId: message.analysisId,
+    scanId: message.scanId,
+    projectId: message.projectId,
+    status,
+    startedAt: legacyResult.startedAt,
+    completedAt,
+    durationMs: Math.max(0, Date.parse(completedAt) - Date.parse(legacyResult.startedAt)),
+    sourceFiles: [],
+    symbols: [],
+    relationships: [],
+    coverage: [],
+    diagnostics: [
+      {
+        code: wasCancelled ? 'ANALYSIS_CANCELLED' : 'IR_PIPELINE_FAILED',
+        severity: wasCancelled ? 'info' : 'error',
+        message: wasCancelled
+          ? 'Language-neutral analysis was cancelled; its incomplete records were not returned.'
+          : 'The language-neutral analysis could not complete. The existing TypeScript and JavaScript analysis result remains available.',
+      },
+    ],
+  });
 }
 
 function parseWorkerRequest(value: unknown): WorkerRequest | null {

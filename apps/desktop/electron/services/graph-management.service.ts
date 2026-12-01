@@ -4,13 +4,16 @@ import {
   GraphBuildCancelledError,
   GraphEngineError,
   InMemoryGraphProvider,
+  projectAnalysisIRToGraphInput,
 } from '@repolens/core';
 import {
+  analysisIRSchema,
   analysisResultSchema,
   graphBuildProgressSchema,
   graphGenerationReportSchema,
 } from '@repolens/shared';
 import type {
+  AnalysisResult,
   GraphBuildProgress,
   GraphCycleQuery,
   GraphCycleReport,
@@ -122,18 +125,57 @@ export class GraphManagementService {
         );
       }
 
-      const parsedAnalysis = analysisResultSchema.safeParse(
+      const parsedLegacyResult = analysisResultSchema.safeParse(
         this.analyses.getCurrentResult(projectId, scanId, analysisId),
       );
-      if (!parsedAnalysis.success) {
+      const parsedIR = analysisIRSchema.safeParse(
+        this.analyses.getCurrentIR(projectId, scanId, analysisId),
+      );
+      if (!parsedLegacyResult.success || !parsedIR.success) {
         return createFailureReport(
           projectId,
           latestAnalysis,
           'ANALYSIS_INVALID',
-          'The static analysis result is missing or invalid. Run static analysis again before generating a graph.',
+          'The static analysis or its language-neutral IR is missing or invalid. Run static analysis again before generating a graph.',
         );
       }
-      const analysis = parsedAnalysis.data;
+      const ir = parsedIR.data;
+      if (
+        ir.analysisId !== analysisId ||
+        ir.projectId !== projectId ||
+        ir.scanId !== scanId ||
+        ir.status === 'failed' ||
+        ir.status === 'cancelled'
+      ) {
+        return createFailureReport(
+          projectId,
+          latestAnalysis,
+          'ANALYSIS_FAILED',
+          'Language-neutral static analysis did not complete successfully. Run it again before generating a graph.',
+        );
+      }
+
+      const sourcePaths = new Set(
+        scan.files
+          .filter((file) => file.classification === 'source')
+          .map((file) => file.relativePath),
+      );
+      if (ir.sourceFiles.some((file) => !sourcePaths.has(file.projectRelativePath))) {
+        return createFailureReport(
+          projectId,
+          latestAnalysis,
+          'ANALYSIS_INVALID',
+          'The language-neutral analysis references files outside the completed scan. Analyze this scan again before generating a graph.',
+        );
+      }
+
+      const projection = projectAnalysisIRToGraphInput(ir, {
+        legacyResolutionEvidence: parsedLegacyResult.data,
+      });
+      const analysis = analysisResultSchema.parse({
+        ...projection.analysis,
+        status: combineAnalysisStatuses(projection.analysis.status, latestAnalysis.status),
+      });
       if (analysis.status === 'failed' || analysis.status === 'cancelled') {
         return createFailureReport(
           projectId,
@@ -147,21 +189,15 @@ export class GraphManagementService {
           projectId,
           analysis,
           'ANALYSIS_EMPTY',
-          'Static analysis produced no readable source files. Check the scan and file-read diagnostics, then try again.',
+          'Language-neutral static analysis produced no readable source files. Check the language coverage and parser diagnostics, then try again.',
         );
       }
-
-      const sourcePaths = new Set(
-        scan.files
-          .filter((file) => file.classification === 'source')
-          .map((file) => file.relativePath),
-      );
       if (analysis.analyzedFiles.some((filePath) => !sourcePaths.has(filePath))) {
         return createFailureReport(
           projectId,
           analysis,
           'ANALYSIS_INVALID',
-          'The static analysis references files outside the completed scan. Analyze this scan again before generating a graph.',
+          'The language-neutral analysis references files outside the completed scan. Analyze this scan again before generating a graph.',
         );
       }
 
@@ -192,6 +228,7 @@ export class GraphManagementService {
       }
       const currentScan = this.scans.getCurrentResult(projectId, scanId);
       const currentAnalysis = this.analyses.getCurrentResult(projectId, scanId, analysisId);
+      const currentIR = this.analyses.getCurrentIR(projectId, scanId, analysisId);
       if (
         currentScan === null ||
         currentScan.projectId !== projectId ||
@@ -200,7 +237,11 @@ export class GraphManagementService {
         currentAnalysis === null ||
         currentAnalysis.projectId !== projectId ||
         currentAnalysis.scanId !== scanId ||
-        currentAnalysis.analysisId !== analysisId
+        currentAnalysis.analysisId !== analysisId ||
+        currentIR === null ||
+        currentIR.projectId !== projectId ||
+        currentIR.scanId !== scanId ||
+        currentIR.analysisId !== analysisId
       ) {
         return createFailureReport(
           projectId,
@@ -239,7 +280,22 @@ export class GraphManagementService {
       }
       if (analysis.filesSkipped > 0) {
         warnings.push(
-          `${analysis.filesSkipped} selected source file(s) could not be analyzed and are omitted from the graph.`,
+          `${analysis.filesSkipped} detected source file(s) were unsupported, skipped, or failed analysis and are omitted from the graph.`,
+        );
+      }
+      if (projection.omittedRelationshipTypes.length > 0) {
+        warnings.push(
+          `The current graph compatibility format omits these language-neutral relationship types: ${projection.omittedRelationshipTypes.join(', ')}.`,
+        );
+      }
+      if (projection.omittedSymbols > 0) {
+        warnings.push(
+          `${projection.omittedSymbols} language-neutral symbol(s) are not represented by the current graph vocabulary.`,
+        );
+      }
+      if (projection.omittedImports > 0 || projection.omittedExports > 0) {
+        warnings.push(
+          `The graph compatibility projection omitted ${projection.omittedImports} import and ${projection.omittedExports} export relationship(s) missing fields required by the legacy graph schema.`,
         );
       }
       if (dependencyCounts.unresolved > 0) {
@@ -404,6 +460,16 @@ export class GraphManagementService {
       throw new ServiceError('PROJECT_NOT_FOUND', 'That project is no longer registered.');
     }
   }
+}
+
+function combineAnalysisStatuses(
+  projectedStatus: AnalysisResult['status'],
+  latestStatus: AnalysisResult['status'],
+): AnalysisResult['status'] {
+  if (projectedStatus === 'failed' || latestStatus === 'failed') return 'failed';
+  if (projectedStatus === 'cancelled' || latestStatus === 'cancelled') return 'cancelled';
+  if (projectedStatus === 'partial' || latestStatus === 'partial') return 'partial';
+  return 'completed';
 }
 
 function emitProgress(sink: GraphProgressSink, value: unknown): void {

@@ -1,5 +1,10 @@
 import { Injectable } from '@angular/core';
-import type { AnalysisProgress, AnalysisResult, RepoLensAPI, Result } from '@repolens/shared';
+import type {
+  AnalysisProgress,
+  AnalysisResultWithCoverage,
+  RepoLensAPI,
+  Result,
+} from '@repolens/shared';
 import { RendererServiceError } from './project.service';
 
 function unwrap<T>(result: Result<T>): T {
@@ -11,7 +16,7 @@ function unwrap<T>(result: Result<T>): T {
 
 @Injectable({ providedIn: 'root' })
 export class AnalysisService {
-  async start(projectId: string, scanId: string): Promise<AnalysisResult> {
+  async start(projectId: string, scanId: string): Promise<AnalysisResultWithCoverage> {
     return unwrap(await this.getBridge().analysis.start(projectId, scanId));
   }
 

@@ -28,6 +28,10 @@ const sourceFiles = [
   join(projectPath, 'src', 'helper.ts'),
   join(projectPath, 'src', 'cycle-a.ts'),
   join(projectPath, 'src', 'cycle-b.ts'),
+  join(projectPath, 'src', 'greeter.py'),
+  join(projectPath, 'src', 'Greeter.java'),
+  join(projectPath, 'src', 'greeter.go'),
+  join(projectPath, 'src', 'greeter.rs'),
 ];
 let selectedPath = projectPath;
 
@@ -131,6 +135,26 @@ try {
     "import { cycleA } from './cycle-a';\nexport const cycleB = () => cycleA;\n",
     'utf8',
   );
+  await writeFile(
+    sourceFiles[4],
+    'class Greeter:\n    def greet(self, name):\n        return name\n',
+    'utf8',
+  );
+  await writeFile(
+    sourceFiles[5],
+    'public class Greeter { public String greet(String name) { return name; } }\n',
+    'utf8',
+  );
+  await writeFile(
+    sourceFiles[6],
+    'package demo\ntype Greeter struct {}\nfunc (g Greeter) Greet(name string) string { return name }\n',
+    'utf8',
+  );
+  await writeFile(
+    sourceFiles[7],
+    'pub struct Greeter;\npub fn greet(name: &str) -> &str { name }\n',
+    'utf8',
+  );
   await writeFile(join(projectPath, 'README.md'), '# Local fixture\n', 'utf8');
   const sourceHashesBefore = await readSourceHashes(sourceFiles);
 
@@ -207,13 +231,17 @@ try {
   const scan = unwrap(await bridge.scans.start(project.id, DEFAULT_SCAN_CONFIG));
   unsubscribeScanProgress();
   assert.equal(scan.status, 'completed');
-  assert.equal(scan.filesDiscovered, 5);
-  assert.equal(scan.sourceFiles, 4);
+  assert.equal(scan.filesDiscovered, 9);
+  assert.equal(scan.sourceFiles, 8);
   assert.equal(scan.ignoredFiles, 0);
   assert.ok(scan.directoriesDiscovered >= 1);
   assert.ok(scan.durationMs >= 0);
   assert.deepEqual(scan.languages.map((language) => language.name).sort(), [
+    'Go',
+    'Java',
     'Markdown',
+    'Python',
+    'Rust',
     'TypeScript',
   ]);
   assert.ok(scanProgress.includes('initializing'));
@@ -250,7 +278,20 @@ try {
   assert.ok(
     analysis.dependencies.some((dependency) => dependency.resolvedPath === 'src/cycle-a.ts'),
   );
+  assert.deepEqual(analysis.languageCoverage.map((coverage) => coverage.language).sort(), [
+    'go',
+    'java',
+    'python',
+    'rust',
+    'typescript',
+  ]);
+  assert.ok(
+    analysis.languageCoverage
+      .filter((coverage) => ['go', 'java', 'python', 'rust'].includes(coverage.language))
+      .every((coverage) => coverage.parsedFiles === 1),
+  );
   assert.ok(analysisProgress.includes('initializing'));
+  assert.ok(analysisProgress.includes('language-analysis'));
   assert.ok(analysisProgress.includes('finalizing'));
   assert.equal(unwrap(await bridge.graphs.summary(project.id)), null);
 
@@ -269,7 +310,7 @@ try {
   const graphSummary = unwrap(await bridge.graphs.summary(project.id));
   assert.equal(graphSummary.analysisId, analysis.analysisId);
   assert.equal(graphSummary.scanId, scan.id);
-  assert.equal(graphSummary.metrics.fileCount, 4);
+  assert.equal(graphSummary.metrics.fileCount, 8);
   assert.equal(graphSummary.metrics.dependencyEdgeCount, 3);
   assert.ok(graphSummary.metrics.symbolCount >= 2);
   const graphFunctions = unwrap(
@@ -397,7 +438,7 @@ try {
   assert.equal((await readFile(sourceFiles[0], 'utf8')).startsWith('import '), true);
 
   console.log(
-    `Desktop workflow integration passed: import/restart, ${scan.filesDiscovered} real files scanned, ${analysis.symbols.length} symbols, graph ${generationReport.totalNodes} nodes/${generationReport.totalEdges} edges/${generationReport.cycleCount} cycle(s) from the real circular-dependency fixture, local dependency resolution, scan cancellation, history persistence, and source-file integrity.`,
+    `Desktop workflow integration passed: import/restart, ${scan.filesDiscovered} real files scanned across ${analysis.languageCoverage.length} language coverage rows, graph ${generationReport.totalNodes} nodes/${generationReport.totalEdges} edges/${generationReport.cycleCount} cycle(s) from the real circular-dependency fixture, local dependency resolution, scan cancellation, history persistence, and source-file integrity.`,
   );
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });

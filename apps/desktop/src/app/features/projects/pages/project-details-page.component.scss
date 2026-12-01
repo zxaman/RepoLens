@@ -446,6 +446,24 @@ code {
   font-size: 0.67rem;
 }
 
+.language-coverage {
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--rl-border);
+}
+
+.language-coverage h4,
+.language-coverage h5 {
+  margin: 0.5rem 0;
+  color: var(--rl-text);
+  font-size: 0.8rem;
+}
+
+.language-coverage h5 {
+  margin-top: 1rem;
+  font-size: 0.72rem;
+}
+
 .result-group {
   margin-top: 1rem;
 }

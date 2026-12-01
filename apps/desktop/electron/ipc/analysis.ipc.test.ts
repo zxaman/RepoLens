@@ -1,4 +1,4 @@
-import { analysisResultSchema } from '@repolens/shared';
+import { analysisResultWithCoverageSchema } from '@repolens/shared';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import type { AnalysisManagementService } from '../services/analysis-management.service.js';
@@ -10,7 +10,7 @@ type RegisteredHandler = Parameters<IpcMain['handle']>[1];
 const projectId = 'a1b2c3d4-e5f6-47a8-9012-abcdef123456';
 const scanId = '92370c1b-8755-4057-ae23-0d885ad4d94b';
 const analysisId = '7d707ca0-312b-4a6f-8950-8df3441d973a';
-const analysisResult = analysisResultSchema.parse({
+const analysisResult = analysisResultWithCoverageSchema.parse({
   analysisId,
   scanId,
   projectId,
@@ -27,6 +27,8 @@ const analysisResult = analysisResultSchema.parse({
   exports: [],
   dependencies: [],
   diagnostics: [],
+  languageCoverage: [],
+  languageDiagnostics: [],
 });
 
 describe('static-analysis IPC', () => {

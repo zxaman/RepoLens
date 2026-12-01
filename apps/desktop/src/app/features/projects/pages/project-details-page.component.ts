@@ -8,7 +8,7 @@ import {
   scanConfigSchema,
   type AnalysisPhase,
   type AnalysisProgress,
-  type AnalysisResult,
+  type AnalysisResultWithCoverage,
   type GraphBuildProgress,
   type GraphCycleReport,
   type GraphGenerationReport,
@@ -48,7 +48,15 @@ export class ProjectDetailsPageComponent implements OnInit {
   readonly latestScan = signal<ScanHistoryItem | null>(null);
   readonly currentScan = signal<ScanResult | null>(null);
   readonly scanProgress = signal<ScanProgress | null>(null);
-  readonly currentAnalysis = signal<AnalysisResult | null>(null);
+  readonly currentAnalysis = signal<AnalysisResultWithCoverage | null>(null);
+  readonly analyzedLanguageFiles = computed(
+    () =>
+      this.currentAnalysis()?.languageCoverage.reduce(
+        (total, coverage) => total + coverage.parsedFiles,
+        0,
+      ) ?? 0,
+  );
+  readonly hasAnalyzedLanguageFiles = computed(() => this.analyzedLanguageFiles() > 0);
   readonly analysisProgress = signal<AnalysisProgress | null>(null);
   readonly analyzing = signal(false);
   readonly analysisProjectId = signal<string | null>(null);
@@ -448,6 +456,7 @@ export class ProjectDetailsPageComponent implements OnInit {
       reading: 'Reading scanned source files',
       parsing: 'Parsing TypeScript and JavaScript syntax',
       resolving: 'Classifying module relationships',
+      'language-analysis': 'Analyzing registered language adapters',
       finalizing: 'Finalizing analysis results',
     };
     return labels[phase];

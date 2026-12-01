@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { analysisStatusSchema } from './analysis.schema.js';
+import { analysisResultSchema, analysisStatusSchema } from './analysis.schema.js';
 
 export const ANALYSIS_IR_SCHEMA_VERSION = '1.0.0' as const;
 
@@ -396,7 +396,36 @@ export const analysisIRSchema = z
     }
   });
 
+/** Worker-only result envelope; the renderer receives only the validated coverage summary. */
+export const analysisWorkerResultSchema = analysisResultSchema
+  .extend({ analysisIR: analysisIRSchema })
+  .strict()
+  .superRefine((result, context) => {
+    if (
+      result.analysisId !== result.analysisIR.analysisId ||
+      result.scanId !== result.analysisIR.scanId ||
+      result.projectId !== result.analysisIR.projectId
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['analysisIR'],
+        message:
+          'The legacy result and Analysis IR must refer to the same operation, project, and scan.',
+      });
+    }
+  });
+
+/** Renderer-facing legacy result plus adapter coverage/diagnostics, never source contents. */
+export const analysisResultWithCoverageSchema = analysisResultSchema
+  .extend({
+    languageCoverage: z.array(languageAnalysisCoverageSchema).max(64).readonly(),
+    languageDiagnostics: z.array(analysisIRDiagnosticSchema).max(2_000).readonly(),
+  })
+  .strict();
+
 export type AnalysisIR = z.infer<typeof analysisIRSchema>;
+export type AnalysisWorkerResult = z.infer<typeof analysisWorkerResultSchema>;
+export type AnalysisResultWithCoverage = z.infer<typeof analysisResultWithCoverageSchema>;
 export type AnalysisSourceFileIR = z.infer<typeof analysisSourceFileIRSchema>;
 export type AnalysisSymbolIR = z.infer<typeof analysisSymbolIRSchema>;
 export type AnalysisRelationshipIR = z.infer<typeof analysisRelationshipIRSchema>;

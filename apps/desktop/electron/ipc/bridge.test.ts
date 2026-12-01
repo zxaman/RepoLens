@@ -1,5 +1,5 @@
 import {
-  analysisResultSchema,
+  analysisResultWithCoverageSchema,
   DEFAULT_SCAN_CONFIG,
   scanHistoryItemSchema,
   scanResultSchema,
@@ -58,7 +58,7 @@ const generationReport = {
   cyclesTruncated: false,
   warnings: [],
 };
-const analysisResult = analysisResultSchema.parse({
+const analysisResult = analysisResultWithCoverageSchema.parse({
   analysisId: '7d707ca0-312b-4a6f-8950-8df3441d973a',
   scanId,
   projectId,
@@ -75,6 +75,8 @@ const analysisResult = analysisResultSchema.parse({
   exports: [],
   dependencies: [],
   diagnostics: [],
+  languageCoverage: [],
+  languageDiagnostics: [],
 });
 
 describe('secure analysis and scan preload APIs', () => {

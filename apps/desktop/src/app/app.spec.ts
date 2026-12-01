@@ -1,5 +1,5 @@
 import type {
-  AnalysisResult,
+  AnalysisResultWithCoverage,
   AppSettings,
   GraphCycleReport,
   GraphGenerationReport,
@@ -81,7 +81,7 @@ function createTestBridge(
       getLatest: () => success<ScanHistoryItem | null>(null),
     },
     analysis: {
-      start: () => notImplemented<AnalysisResult>(),
+      start: () => notImplemented<AnalysisResultWithCoverage>(),
       cancel: () => notImplemented<{ readonly cancelled: true }>(),
       onProgress: () => () => undefined,
     },

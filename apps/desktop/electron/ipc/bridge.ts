@@ -1,6 +1,6 @@
 import {
   analysisProgressSchema,
-  analysisResultSchema,
+  analysisResultWithCoverageSchema,
   appErrorSchema,
   graphBuildProgressSchema,
   graphCycleReportSchema,
@@ -184,7 +184,7 @@ export function createRepoLensAPI(invoker: IpcInvoker, eventSource?: IpcEventSou
     }),
     analysis: Object.freeze({
       start: (projectId: string, scanId: string) =>
-        invokeResult(invoker, IPC_CHANNELS.analysisStart, analysisResultSchema, {
+        invokeResult(invoker, IPC_CHANNELS.analysisStart, analysisResultWithCoverageSchema, {
           projectId,
           scanId,
         }),

@@ -392,8 +392,8 @@
               <section class="latest-scan analysis-panel" aria-labelledby="analysis-heading">
                 <div class="card-heading">
                   <div>
-                    <p class="eyebrow">AST STATIC ANALYSIS</p>
-                    <h3 id="analysis-heading">TypeScript and JavaScript analysis</h3>
+                    <p class="eyebrow">STATIC ANALYSIS</p>
+                    <h3 id="analysis-heading">Language-aware analysis</h3>
                   </div>
                   @if (currentAnalysis(); as analysis) {
                     <span
@@ -405,10 +405,14 @@
                   }
                 </div>
                 <p class="field-help">
-                  Analyze only TypeScript, TSX, JavaScript, and JSX source files already listed in
-                  this scan. RepoLens reads them locally with the TypeScript Compiler API; it does
-                  not execute code or install dependencies. Graph generation is a separate action
-                  that requires a completed scan and successful or partial static analysis.
+                  Analyze bounded source files already listed in this scan. Registered adapters
+                  currently cover TypeScript and JavaScript, Python, Java, Go, and Rust; the
+                  language-neutral capability rows below distinguish supported, partial, and
+                  unsupported behavior. RepoLens reads source locally and does not execute project
+                  code or install dependencies. The detailed symbol/import/export tables remain the
+                  TypeScript/JavaScript compatibility view. Graph generation consumes the IR through
+                  the current graph-format compatibility projection; omitted relationship types are
+                  reported rather than guessed.
                 </p>
                 <div class="scan-actions">
                   <button
@@ -457,7 +461,7 @@
                       </strong>
                       <span>
                         {{ analysisProgress()?.filesProcessed ?? 0 }} processed ·
-                        {{ analysisProgress()?.filesTotal ?? 0 }} selected
+                        {{ analysisProgress()?.filesTotal ?? 0 }} files in this phase
                       </span>
                     </div>
                     <div
@@ -488,23 +492,27 @@
                   <div class="scan-metrics">
                     <div>
                       <strong>{{ analysis.filesAnalyzed }}</strong><span
-                        >source files analyzed</span
+                        >TypeScript/JavaScript files analyzed</span
                       >
                     </div>
                     <div>
-                      <strong>{{ analysis.filesSkipped }}</strong><span>source files skipped</span>
+                      <strong>{{ analysis.filesSkipped }}</strong><span
+                        >TypeScript/JavaScript files skipped</span
+                      >
                     </div>
                     <div>
-                      <strong>{{ analysis.symbols.length }}</strong><span>symbols</span>
+                      <strong>{{ analysis.symbols.length }}</strong><span>TS/JS symbols</span>
                     </div>
                     <div>
-                      <strong>{{ analysis.imports.length }}</strong><span>imports</span>
+                      <strong>{{ analysis.imports.length }}</strong><span>TS/JS imports</span>
                     </div>
                     <div>
-                      <strong>{{ analysis.exports.length }}</strong><span>exports</span>
+                      <strong>{{ analysis.exports.length }}</strong><span>TS/JS exports</span>
                     </div>
                     <div>
-                      <strong>{{ analysis.dependencies.length }}</strong><span>dependencies</span>
+                      <strong>{{ analysis.dependencies.length }}</strong><span
+                        >TS/JS dependencies</span
+                      >
                     </div>
                     <div>
                       <strong>{{ analysis.diagnostics.length }}</strong><span>diagnostics</span>
@@ -512,7 +520,85 @@
                   </div>
 
                   <details class="file-results analysis-browser">
-                    <summary>Symbols ({{ analysis.symbols.length }})</summary>
+                    <summary>
+                      Language-neutral coverage ({{ analysis.languageCoverage.length }})
+                    </summary>
+                    @if (analysis.languageCoverage.length) {
+                      @for (coverage of analysis.languageCoverage; track coverage.language) {
+                        <section class="language-coverage">
+                          <h4>{{ coverage.language }}</h4>
+                          <div class="scan-metrics">
+                            <div>
+                              <strong>{{ coverage.detectedFiles }}</strong><span>detected</span>
+                            </div>
+                            <div>
+                              <strong>{{ coverage.parsedFiles }}</strong><span>parsed</span>
+                            </div>
+                            <div>
+                              <strong>{{ coverage.failedFiles }}</strong><span>failed</span>
+                            </div>
+                            <div>
+                              <strong>{{ coverage.unsupportedFiles }}</strong><span
+                                >unsupported</span
+                              >
+                            </div>
+                            <div>
+                              <strong>{{ coverage.skippedFiles }}</strong><span>skipped</span>
+                            </div>
+                            <div>
+                              <strong>{{ coverage.symbols }}</strong><span>IR symbols</span>
+                            </div>
+                            <div>
+                              <strong>{{ coverage.resolvedLocalImports }}</strong><span
+                                >local imports</span
+                              >
+                            </div>
+                            <div>
+                              <strong>{{ coverage.resolvedExternalImports }}</strong><span
+                                >external imports</span
+                              >
+                            </div>
+                            <div>
+                              <strong>{{ coverage.unresolvedImports }}</strong><span
+                                >unresolved imports</span
+                              >
+                            </div>
+                            <div>
+                              <strong>{{ coverage.dynamicImports }}</strong><span
+                                >dynamic imports</span
+                              >
+                            </div>
+                          </div>
+                          <h5>Reported adapter capabilities</h5>
+                          @if (coverage.capabilities.length) {
+                            <ul class="technology-list analysis-diagnostics">
+                              @for (
+                                capability of coverage.capabilities;
+                                track capability.capability
+                              ) {
+                                <li>
+                                  <strong>{{ capability.capability }}</strong>
+                                  <span
+                                    >{{ capability.status }} · {{ capability.evidenceLevel }}</span
+                                  >
+                                  @if (capability.note) {
+                                    <span>{{ capability.note }}</span>
+                                  }
+                                </li>
+                              }
+                            </ul>
+                          } @else {
+                            <p class="field-help">No capability declarations were supplied.</p>
+                          }
+                        </section>
+                      }
+                    } @else {
+                      <p class="field-help">No source-language coverage was reported.</p>
+                    }
+                  </details>
+
+                  <details class="file-results analysis-browser">
+                    <summary>TypeScript/JavaScript symbols ({{ analysis.symbols.length }})</summary>
                     <label class="analysis-search" for="analysis-symbol-search"
                       >Search symbols</label
                     >
@@ -569,7 +655,7 @@
                   </details>
 
                   <details class="file-results analysis-browser">
-                    <summary>Imports ({{ analysis.imports.length }})</summary>
+                    <summary>TypeScript/JavaScript imports ({{ analysis.imports.length }})</summary>
                     @if (analysis.imports.length) {
                       <div class="file-table-wrap">
                         <table>
@@ -619,7 +705,7 @@
                   </details>
 
                   <details class="file-results analysis-browser">
-                    <summary>Exports ({{ analysis.exports.length }})</summary>
+                    <summary>TypeScript/JavaScript exports ({{ analysis.exports.length }})</summary>
                     @if (analysis.exports.length) {
                       <div class="file-table-wrap">
                         <table>
@@ -660,7 +746,9 @@
                   </details>
 
                   <details class="file-results analysis-browser">
-                    <summary>Dependencies ({{ analysis.dependencies.length }})</summary>
+                    <summary>
+                      TypeScript/JavaScript dependencies ({{ analysis.dependencies.length }})
+                    </summary>
                     @if (analysis.dependencies.length) {
                       <div class="file-table-wrap">
                         <table>
@@ -709,7 +797,9 @@
                   </details>
 
                   <details class="file-results analysis-browser">
-                    <summary>Diagnostics ({{ analysis.diagnostics.length }})</summary>
+                    <summary>
+                      TypeScript/JavaScript diagnostics ({{ analysis.diagnostics.length }})
+                    </summary>
                     @if (analysis.diagnostics.length) {
                       <ul class="technology-list analysis-diagnostics">
                         @for (diagnostic of analysis.diagnostics; track $index) {
@@ -733,6 +823,34 @@
                     }
                   </details>
 
+                  <details class="file-results analysis-browser">
+                    <summary>
+                      Language adapter diagnostics ({{ analysis.languageDiagnostics.length }})
+                    </summary>
+                    @if (analysis.languageDiagnostics.length) {
+                      <ul class="technology-list analysis-diagnostics">
+                        @for (diagnostic of analysis.languageDiagnostics; track $index) {
+                          <li>
+                            <strong [class.diagnostic-error]="diagnostic.severity === 'error'"
+                              >{{ diagnostic.severity }} · {{ diagnostic.language ?? 'analysis' }} ·
+                              {{ diagnostic.code }}</strong
+                            >
+                            <span>{{ diagnostic.message }}</span>
+                            @if (diagnostic.filePath) {
+                              <code
+                                >{{ diagnostic.filePath
+                                }}{{ diagnostic.line ? ':' + diagnostic.line : ''
+                                }}{{ diagnostic.column ? ':' + diagnostic.column : '' }}</code
+                              >
+                            }
+                          </li>
+                        }
+                      </ul>
+                    } @else {
+                      <p class="field-help">No language-adapter diagnostics were reported.</p>
+                    }
+                  </details>
+
                   @if (analysis.status === 'completed' || analysis.status === 'partial') {
                     <section class="graph-panel" aria-labelledby="graph-heading">
                       <div class="card-heading">
@@ -750,15 +868,16 @@
                         }
                       </div>
                       <p class="field-help">
-                        Build a graph from the parser-discovered files, symbols, and resolved local
-                        relationships in this analysis. Partial analyses are supported; unreadable
-                        files are omitted and reported. Unresolved imports are never converted into
-                        resolved local edges.
+                        Build a graph from the language-neutral IR. The current graph schema
+                        projects files, supported symbols, imports, and exports; other relationship
+                        types are omitted and reported. Partial analyses are supported, and
+                        unresolved imports are never converted into resolved local edges.
                       </p>
                       @if (analysis.status === 'partial') {
                         <p class="field-help">
-                          This analysis is partial. Any graph will cover only
-                          {{ analysis.filesAnalyzed }} successfully analyzed source file(s).
+                          This analysis is partial. The IR parsed {{ analyzedLanguageFiles() }}
+                          source file(s) across its registered language adapters; graph-format
+                          limits are included in the generation report.
                         </p>
                       }
                       <div class="scan-actions">
@@ -768,7 +887,7 @@
                           [disabled]="
                             current.status !== 'registered' ||
                             scan.status !== 'completed' ||
-                            analysis.filesAnalyzed === 0 ||
+                            !hasAnalyzedLanguageFiles() ||
                             scanning() ||
                             analyzing() ||
                             generatingGraph()
