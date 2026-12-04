@@ -5,7 +5,7 @@ import { canonicalPathKey } from './project-path-utils.js';
 import { ServiceError } from './service-error.js';
 import type { ProjectRepository } from './project-repository.js';
 
-const registrySchema = z
+export const projectRegistrySchema = z
   .object({
     version: z.literal(1),
     projects: z.array(projectSchema),
@@ -13,9 +13,9 @@ const registrySchema = z
   })
   .strict();
 
-type ProjectRegistry = z.infer<typeof registrySchema>;
+export type ProjectRegistry = z.infer<typeof projectRegistrySchema>;
 
-function emptyRegistry(): ProjectRegistry {
+export function emptyProjectRegistry(): ProjectRegistry {
   return { version: 1, projects: [], activeProjectId: null };
 }
 
@@ -126,14 +126,14 @@ export class JsonProjectRepository implements ProjectRepository {
   private async readRegistry(): Promise<ProjectRegistry> {
     return readValidatedJson(
       this.registryPath,
-      registrySchema,
-      emptyRegistry(),
+      projectRegistrySchema,
+      emptyProjectRegistry(),
       'project registry',
     );
   }
 
   private async writeRegistry(registry: ProjectRegistry): Promise<void> {
-    await atomicWriteJson(this.registryPath, registrySchema.parse(registry));
+    await atomicWriteJson(this.registryPath, projectRegistrySchema.parse(registry));
   }
 
   private async exclusive<T>(operation: () => Promise<T>): Promise<T> {

@@ -1,4 +1,4 @@
-# Project management (v0.2.0 foundation)
+# Project management (v0.2.0 foundation; current SQLite storage)
 
 This document describes the local project-registration lifecycle introduced in v0.2.0. A registered folder is a reference in RepoLens application data; import and metadata refresh do not scan or change it. Phase 3 adds an explicit scanner action on project details; Phase 4 adds explicit static analysis over the current in-memory scan result. See [Scanner](SCANNING.md) and [Static Analysis](STATIC_ANALYSIS.md) for their behavior, privacy limits, ignore semantics, and persistence boundaries.
 
@@ -18,7 +18,7 @@ Path keys normalize absolute paths and trailing separators. On Windows, comparis
 
 ## Registry and lifecycle
 
-The JSON project registry is stored at `app.getPath('userData')/project-registry.json`. Its top-level format is versioned:
+The v0.2 project registry used the version-1 JSON format below. The current desktop application stores project rows in SQLite (`projects`) and the active-project pointer in the singleton `app_settings` row. The JSON shape is retained as the one-time migration input for existing installations:
 
 ```json
 {
@@ -39,7 +39,7 @@ Each project is checked against the shared Zod `projectSchema` and includes an I
 
 ## Settings
 
-Settings are stored separately at `app.getPath('userData')/settings.json` and validated by the shared `appSettingsSchema`:
+Settings were initially stored at `app.getPath('userData')/settings.json`; the current desktop app stores those fields in SQLite (`app_settings`) and validates them with the shared `appSettingsSchema`. The old JSON file is used only by the one-time migration:
 
 - `theme`: `system`, `light`, or `dark`; explicit choices are applied to the renderer, while `system` follows the operating-system color-scheme preference.
 - `defaultProjectId`: optional project selected as active on application startup when no active project is already stored. It does not start a scan. Removing its project clears the reference.
@@ -48,11 +48,11 @@ Settings are stored separately at `app.getPath('userData')/settings.json` and va
 
 The settings screen supports save and reset-to-defaults. Settings do not include analysis, database, network, or project-content options.
 
-## Persistence and future SQLite migration
+## Persistence and migration
 
-`JsonProjectRepository` and `JsonSettingsRepository` implement repository interfaces so storage can be replaced without exposing persistence to Angular. JSON writes use a unique temporary file in the same directory followed by a rename; newly created data directories/files use restrictive permissions. If stored JSON is malformed or fails its schema, RepoLens renames it to a timestamped `.corrupt-*` file and returns safe defaults rather than discarding the original data.
+The active desktop repositories are `SqliteProjectRepository`, `SqliteSettingsRepository`, and `SqliteScanHistoryRepository`. They use the application-owned SQLite database under Electron `userData`; there is no renderer database access. See [Persistence](PERSISTENCE.md) for the current table layout, migration behavior, and privacy limits.
 
-The current release is JSON-backed. SQLite/Drizzle schema, database driver, migrations, and a JSON-to-SQLite migration are **future work**. A future migration should add a SQLite repository adapter, validate and import the versioned JSON registry/settings transactionally, verify migrated records, and preserve the original JSON until migration succeeds. None of that migration behavior is claimed or run in v0.2.0.
+The prior JSON repositories and their versioned schemas remain as migration compatibility code. Startup validates any legacy registry/settings/history files, imports them and their migration markers in one SQLite transaction, and leaves valid source files in place. Invalid JSON is quarantined to a `.corrupt-*` recovery file before safe defaults are imported. The migration is idempotent and future launches do not read or re-import marked sources. `JsonProjectRepository`, `JsonSettingsRepository`, and `JsonScanHistoryRepository` are not the active desktop storage adapters.
 
 ## Renderer and IPC boundary
 
@@ -60,4 +60,4 @@ The standalone Angular screens are routed at `/welcome`, `/projects`, `/projects
 
 ## Explicit non-goals
 
-Project registration itself still does not recursively scan folders or read marker contents. The explicit Phase 3 scanner performs iterative discovery, classification, extension-based language statistics, allowlisted package/config evidence checks, and SHA-256 hashing. Phase 4 static analysis parses TypeScript/JavaScript syntax from the latest validated scan inventory in a bounded worker; see [Static Analysis](STATIC_ANALYSIS.md). The scanner does not execute scripts, install dependencies, initialize Git, modify/upload the repository, or call AI. Full dependency graphs, cycle detection, API/model discovery, export bundles, and SQLite persistence remain future work. See [Scanner](SCANNING.md) for current ignore/sensitive-file limits and the remaining later-phase work.
+Project registration itself still does not recursively scan folders or read marker contents. The explicit Phase 3 scanner performs iterative discovery, classification, extension-based language statistics, allowlisted package/config evidence checks, and SHA-256 hashing. Phase 4 static analysis parses TypeScript/JavaScript syntax from the latest validated scan inventory in a bounded worker; see [Static Analysis](STATIC_ANALYSIS.md). The scanner does not execute scripts, install dependencies, initialize Git, modify/upload the repository, or call AI. Full dependency graphs, cycle detection, API/model discovery, and export bundles remain outside project registration. See [Scanner](SCANNING.md) for current ignore/sensitive-file limits and the remaining later-phase work.

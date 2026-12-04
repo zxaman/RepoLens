@@ -6,9 +6,6 @@ import { AnalysisManagementService } from './services/analysis-management.servic
 import { GraphManagementService } from './services/graph-management.service.js';
 import { InMemoryGraphProvider } from '@repolens/core';
 import { AppSettingsService } from './services/app-settings.service.js';
-import { JsonProjectRepository } from './services/json-project-repository.js';
-import { JsonSettingsRepository } from './services/json-settings-repository.js';
-import { JsonScanHistoryRepository } from './services/json-scan-history-repository.js';
 import { ScanManagementService } from './services/scan-management.service.js';
 import { ProjectManagementService } from './services/project-management.service.js';
 import { safeErrorDetails } from './services/diagnostic-logging.js';
@@ -19,9 +16,15 @@ import {
   type RendererTrustPolicy,
 } from './security/sender-validation.js';
 import { createAppInfo } from './services/app-info.service.js';
+import { openRepoLensDatabase, type DatabaseConnection } from '@repolens/database';
+import { migrateLegacyJsonPersistence } from './services/legacy-json-migration.js';
+import { SqliteProjectRepository } from './services/sqlite-project-repository.js';
+import { SqliteSettingsRepository } from './services/sqlite-settings-repository.js';
+import { SqliteScanHistoryRepository } from './services/sqlite-scan-history-repository.js';
 
 const electronDirectory = dirname(fileURLToPath(import.meta.url));
 let activeWindow: BrowserWindow | null = null;
+let databaseConnection: DatabaseConnection | null = null;
 
 interface RendererTarget {
   readonly developmentUrl: URL | null;
@@ -142,10 +145,20 @@ void app
       platform: process.platform,
     });
     const userDataDirectory = app.getPath('userData');
-    const projectRepository = new JsonProjectRepository(
-      join(userDataDirectory, 'project-registry.json'),
-    );
-    const settingsRepository = new JsonSettingsRepository(join(userDataDirectory, 'settings.json'));
+    databaseConnection = openRepoLensDatabase(join(userDataDirectory, 'repolens.sqlite'));
+    const migration = await migrateLegacyJsonPersistence(databaseConnection.db, {
+      projectRegistryPath: join(userDataDirectory, 'project-registry.json'),
+      settingsPath: join(userDataDirectory, 'settings.json'),
+      scanHistoryPath: join(userDataDirectory, 'scan-history.json'),
+    });
+    if (migration.importedSources.length > 0) {
+      console.info('RepoLens imported legacy local data into SQLite.', {
+        projectCount: migration.importedProjects,
+        scanSummaryCount: migration.importedScanSummaries,
+      });
+    }
+    const projectRepository = new SqliteProjectRepository(databaseConnection.db);
+    const settingsRepository = new SqliteSettingsRepository(databaseConnection.db);
     const settingsService = new AppSettingsService(settingsRepository, projectRepository);
     const projectService = new ProjectManagementService(
       projectRepository,
@@ -154,9 +167,7 @@ void app
       undefined,
       { revealInFileManager: (absoluteFilePath) => shell.showItemInFolder(absoluteFilePath) },
     );
-    const scanHistoryRepository = new JsonScanHistoryRepository(
-      join(userDataDirectory, 'scan-history.json'),
-    );
+    const scanHistoryRepository = new SqliteScanHistoryRepository(databaseConnection.db);
     const scanService = new ScanManagementService(projectService, scanHistoryRepository);
     const graphProvider = new InMemoryGraphProvider();
     const analysisService = new AnalysisManagementService(
@@ -172,7 +183,11 @@ void app
       analysisService,
     );
 
-    app.on('before-quit', () => graphProvider.dispose());
+    app.on('before-quit', () => {
+      graphProvider.dispose();
+      databaseConnection?.close();
+      databaseConnection = null;
+    });
     installContentSecurityPolicy(rendererTarget.developmentUrl !== null);
     registerIpcHandlers(
       ipcMain,
@@ -202,6 +217,8 @@ void app
     });
   })
   .catch((error: unknown) => {
+    databaseConnection?.close();
+    databaseConnection = null;
     console.error('RepoLens desktop failed to initialize.', safeErrorDetails(error));
     app.exit(1);
   });

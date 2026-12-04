@@ -10,9 +10,9 @@ Sandboxed CommonJS preload (contextBridge; Zod response validation)
    │ fixed invoke channels + validated progress events
    ▼
 Electron ESM main (sender checks, Zod request validation, CSP)
-   ├── ProjectManagementService ──► native folder picker / JSON project registry
-   ├── AppSettingsService ────────► JSON settings file
-   ├── ScanManagementService ─────► bounded JSON summaries + per-project scan LRU
+   ├── ProjectManagementService ──► native folder picker / SQLite project repository
+   ├── AppSettingsService ────────► SQLite settings row
+   ├── ScanManagementService ─────► SQLite summary history + per-project scan LRU
    ├── AnalysisManagementService ─► per-project analysis LRU + graph invalidation
    └── GraphManagementService ────► explicit generation + project-keyed graph provider
              │ start/cancel                     │ start/cancel
@@ -47,7 +47,7 @@ There is no separate backend server. The Angular dev server is used only for ren
 - `packages/shared` owns Zod-validated project, scan, static-analysis, import, settings, graph DTO/query/export/progress, history, and result contracts. It has no application-layer dependencies.
 - `packages/core` contains the reusable scanner engine, bounded static-analysis pipeline, and in-memory graph engine. The scanner/analyzer use narrow filesystem/parser interfaces; graph algorithms consume shared `AnalysisResult` data. Core has no Angular, Electron, Cytoscape, or visualization dependency.
 - `packages/language-support` registers the TypeScript/JavaScript Compiler API adapter plus Tree-sitter WASM adapters for Python, Java, Go, and Rust. Framework analyzers are separate and currently unregistered.
-- `packages/database` defines the Drizzle/SQLite connection boundary; it has no schema, driver initialization, migrations, or persistence operations yet.
+- `packages/database` owns the Drizzle/SQLite schema, `better-sqlite3` connection, transactional versioned migrations, and typed table definitions. Electron main supplies the application `userData` path and repository adapters; the package does not open project paths.
 - `packages/export` defines future export contracts and stays separate from the UI.
 - `packages/ai` defines an optional provider contract. It is not a startup dependency and contains no network provider.
 
@@ -88,12 +88,11 @@ All built-in language adapters are syntax-level, not type checking or program ex
 
 ## Persistence and settings
 
-- `JsonProjectRepository` implements `ProjectRepository` and stores a version-1 registry at `app.getPath('userData')/project-registry.json`. The registry contains projects and the active project ID.
-- `JsonSettingsRepository` implements a separate `SettingsRepository` and stores `settings.json` in the same application-data directory.
-- `JsonScanHistoryRepository` stores a versioned `scan-history.json`, with at most 50 validated summary items per project. Full file lists and hashes are not persisted. `ScanManagementService` retains the latest full scan result per project in a 50-entry LRU memory cache so static analysis and explicit graph generation can reuse it. Validated legacy analysis results and full Analysis IR documents use separate 50-entry LRU memory caches; neither analysis format, source text, nor graph data is persisted. IPC returns coverage/diagnostics, not the full IR.
-- `InMemoryGraphProvider` retains a bounded set of latest project graphs in process memory (default maximum 50 entries and six-hour inactivity/age limit). New analyses invalidate the prior graph; project removal and app shutdown dispose graphs. No Graphology graph is stored in the JSON registry/history or a database.
-- Writes use a unique same-directory temporary file, restrictive file permissions, file sync, and rename. Malformed or schema-invalid JSON is moved to a timestamped quarantine path before the service falls back to safe defaults.
-- These interfaces are the replacement seam for future persistence. SQLite/Drizzle and JSON-to-SQLite migration are not implemented.
+- `SqliteProjectRepository`, `SqliteSettingsRepository`, and `SqliteScanHistoryRepository` implement the app's repository interfaces over the versioned Drizzle schema in `app.getPath('userData')/repolens.sqlite`. The settings singleton also stores the active-project pointer; foreign keys clear settings references and cascade history when a project is removed.
+- Scan summaries are split across `scan_summaries`, `scan_language_stats`, `scan_technologies`, and `scan_warnings`, with at most 50 summaries per project. Full file lists and hashes are not persisted. `ScanManagementService` retains the latest full scan result per project in a 50-entry LRU memory cache so static analysis and explicit graph generation can reuse it. Validated legacy analysis results and full Analysis IR documents use separate 50-entry LRU memory caches; neither analysis format, source text, nor graph data is persisted. IPC returns coverage/diagnostics, not the full IR.
+- The main process applies versioned schema migrations and transactionally imports legacy JSON registry/settings/history stores once, using `legacy_imports` markers; valid JSON files remain as recovery copies. Malformed files retain the existing quarantine path. The migrated storage and incremental-index design are detailed in [Persistence](PERSISTENCE.md).
+- `InMemoryGraphProvider` retains a bounded set of latest project graphs in process memory (default maximum 50 entries and six-hour inactivity/age limit). New analyses invalidate the prior graph; project removal and app shutdown dispose graphs. No Graphology graph is stored in SQLite.
+- SQLite connection uses WAL, foreign-key enforcement, a bounded busy timeout, and restrictive POSIX permissions; its transaction callbacks contain only synchronous database work.
 - The saved theme is applied to the document root; a `system` preference defers to the operating system color-scheme preference. A configured default project is selected at application startup, but this does not trigger a scan.
 
 ## Shared contracts and IPC
