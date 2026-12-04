@@ -26,6 +26,20 @@ const GRAPH_REPRESENTABLE_RELATIONSHIPS = new Set<AnalysisRelationshipType>([
   'IMPORTS',
   'EXPORTS',
 ]);
+const GRAPH_COMPATIBILITY_SYMBOL_KIND_ALIASES = new Map<string, AnalysisSymbol['kind']>([
+  ['struct', 'class'],
+  ['record', 'class'],
+  ['class_definition', 'class'],
+  ['class_declaration', 'class'],
+  ['interface_declaration', 'interface'],
+  ['trait', 'interface'],
+  ['method_declaration', 'method'],
+  ['constructor_declaration', 'constructor'],
+  ['function_definition', 'function'],
+  ['function_declaration', 'function'],
+  ['function_item', 'function'],
+  ['function_signature_item', 'function'],
+]);
 
 export interface AnalysisIRGraphProjectionOptions {
   /** Legacy TypeScript resolver output is used only to preserve uniquely matched path aliases. */
@@ -383,21 +397,7 @@ export function projectAnalysisIRToGraphInput(
 
 function graphCompatibilitySymbolKind(kind: string): AnalysisSymbol['kind'] {
   const normalized = kind.toLowerCase().replace(/[\s-]+/g, '_');
-  const aliases: Readonly<Record<string, AnalysisSymbol['kind']>> = {
-    struct: 'class',
-    record: 'class',
-    class_definition: 'class',
-    class_declaration: 'class',
-    interface_declaration: 'interface',
-    trait: 'interface',
-    method_declaration: 'method',
-    constructor_declaration: 'constructor',
-    function_definition: 'function',
-    function_declaration: 'function',
-    function_item: 'function',
-    function_signature_item: 'function',
-  };
-  const alias = aliases[normalized];
+  const alias = GRAPH_COMPATIBILITY_SYMBOL_KIND_ALIASES.get(normalized);
   if (alias !== undefined) return alias;
   const parsed = analysisSymbolKindSchema.safeParse(normalized);
   return parsed.success ? parsed.data : 'type';

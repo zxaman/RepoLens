@@ -1,7 +1,13 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-const REQUIRED_DESKTOP_PACKAGES = ['cytoscape', 'cytoscape-fcose', '@vscode/tree-sitter-wasm'];
+const REQUIRED_DESKTOP_PACKAGES = [
+  'cytoscape',
+  'cytoscape-fcose',
+  'better-sqlite3',
+  'drizzle-orm/better-sqlite3',
+  '@vscode/tree-sitter-wasm',
+];
 const REQUIRED_TREE_SITTER_GRAMMARS = ['python', 'java', 'go', 'rust'];
 
 /** Fail early with an actionable message when renderer or language-parser assets are missing. */

@@ -4,7 +4,7 @@
 
 1. Install Node.js `>=22.12.0` and npm 10 or newer.
 2. Clone the repository.
-3. Run `npm ci` from the repository root. npm workspaces install the locked desktop, CLI, and package dependencies together; Electron's native binary is normally fetched as part of its package setup. Rerun `npm ci` after pulling updates that change dependencies (including `cytoscape-fcose`) before starting the desktop app.
+3. Run `npm ci` from the repository root. npm workspaces install the locked desktop, CLI, and package dependencies together; Electron's native binary is normally fetched as part of its package setup. Rerun `npm ci` after pulling updates that change dependencies (including the SQLite native driver, `cytoscape-fcose`, or Tree-sitter packages) before starting the desktop app.
 4. Run `npm run build` and `npm test` to validate the checkout.
 
 ## Start the renderer

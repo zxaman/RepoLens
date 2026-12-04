@@ -10,6 +10,11 @@
 - SQLite migration, repository, retention/cascade, and restart tests. The mixed-language desktop workflow now uses SQLite and reopens the database between service sessions.
 - [Persistence documentation](docs/PERSISTENCE.md) covering data-at-rest, recovery, migration, privacy, and the correctness gates for future incremental indexing.
 
+### Fixed
+
+- The desktop startup preflight now resolves `better-sqlite3` and Drizzle's SQLite adapter from the database workspace and reports the `npm ci` recovery step before Electron startup if either package is missing.
+- IR-to-graph symbol-kind mapping uses an explicit alias map, avoiding the inherited `constructor` object key collision that could reject otherwise-valid constructor symbols during graph generation.
+
 ### Scope and limitations
 
 - SQLite stores project registrations, settings, and bounded scan summaries only. Full scan inventories and file hashes, source text, analysis/IR, and graph data remain transient; incremental indexing is not implemented.
