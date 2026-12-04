@@ -4,15 +4,17 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SCAN_CONFIG } from '@repolens/shared';
+import { openRepoLensDatabase } from '@repolens/database';
 import { InMemoryGraphProvider } from '@repolens/core';
 import { createRepoLensAPI } from '../apps/desktop/dist/electron/ipc/bridge.js';
 import { registerIpcHandlers } from '../apps/desktop/dist/electron/ipc/register-ipc.js';
 import { AnalysisManagementService } from '../apps/desktop/dist/electron/services/analysis-management.service.js';
 import { GraphManagementService } from '../apps/desktop/dist/electron/services/graph-management.service.js';
 import { AppSettingsService } from '../apps/desktop/dist/electron/services/app-settings.service.js';
-import { JsonProjectRepository } from '../apps/desktop/dist/electron/services/json-project-repository.js';
-import { JsonScanHistoryRepository } from '../apps/desktop/dist/electron/services/json-scan-history-repository.js';
-import { JsonSettingsRepository } from '../apps/desktop/dist/electron/services/json-settings-repository.js';
+import { migrateLegacyJsonPersistence } from '../apps/desktop/dist/electron/services/legacy-json-migration.js';
+import { SqliteProjectRepository } from '../apps/desktop/dist/electron/services/sqlite-project-repository.js';
+import { SqliteScanHistoryRepository } from '../apps/desktop/dist/electron/services/sqlite-scan-history-repository.js';
+import { SqliteSettingsRepository } from '../apps/desktop/dist/electron/services/sqlite-settings-repository.js';
 import { ProjectManagementService } from '../apps/desktop/dist/electron/services/project-management.service.js';
 import { ScanManagementService } from '../apps/desktop/dist/electron/services/scan-management.service.js';
 
@@ -20,9 +22,12 @@ const temporaryRoot = await mkdtemp(join(tmpdir(), 'repolens-desktop-workflow-')
 const userDataPath = join(temporaryRoot, 'user-data');
 const projectPath = join(temporaryRoot, 'sample-project');
 const cancellationProjectPath = join(temporaryRoot, 'cancellation-project');
-const registryPath = join(userDataPath, 'project-registry.json');
-const settingsPath = join(userDataPath, 'settings.json');
-const historyPath = join(userDataPath, 'scan-history.json');
+const legacyJsonPaths = {
+  projectRegistryPath: join(userDataPath, 'project-registry.json'),
+  settingsPath: join(userDataPath, 'settings.json'),
+  scanHistoryPath: join(userDataPath, 'scan-history.json'),
+};
+let persistenceConnection = null;
 const sourceFiles = [
   join(projectPath, 'src', 'index.ts'),
   join(projectPath, 'src', 'helper.ts'),
@@ -35,9 +40,15 @@ const sourceFiles = [
 ];
 let selectedPath = projectPath;
 
-function createProjectServices() {
-  const projectRepository = new JsonProjectRepository(registryPath);
-  const settingsRepository = new JsonSettingsRepository(settingsPath);
+async function openPersistence() {
+  const connection = openRepoLensDatabase(join(userDataPath, 'repolens.sqlite'));
+  await migrateLegacyJsonPersistence(connection.db, legacyJsonPaths);
+  return connection;
+}
+
+function createProjectServices(connection) {
+  const projectRepository = new SqliteProjectRepository(connection.db);
+  const settingsRepository = new SqliteSettingsRepository(connection.db);
   const settings = new AppSettingsService(settingsRepository, projectRepository);
   const projects = new ProjectManagementService(projectRepository, settings, {
     pickDirectory: async () => selectedPath,
@@ -158,10 +169,11 @@ try {
   await writeFile(join(projectPath, 'README.md'), '# Local fixture\n', 'utf8');
   const sourceHashesBefore = await readSourceHashes(sourceFiles);
 
-  const services = createProjectServices();
+  persistenceConnection = await openPersistence();
+  const services = createProjectServices(persistenceConnection);
   const initialScans = new ScanManagementService(
     services.projects,
-    new JsonScanHistoryRepository(historyPath),
+    new SqliteScanHistoryRepository(persistenceConnection.db),
   );
   const initialGraphProvider = new InMemoryGraphProvider();
   const initialAnalyses = new AnalysisManagementService(
@@ -205,7 +217,9 @@ try {
   assert.ok(openedProject.lastOpenedAt);
 
   // Recreate repositories and services to exercise persisted registration and recent-project state.
-  const restarted = createProjectServices();
+  persistenceConnection.close();
+  persistenceConnection = await openPersistence();
+  const restarted = createProjectServices(persistenceConnection);
   const persistedProjects = await restarted.projects.list();
   assert.equal(persistedProjects.length, 1);
   assert.equal(persistedProjects[0]?.id, project.id);
@@ -213,7 +227,7 @@ try {
   assert.equal(persistedProjects[0]?.lastOpenedAt, openedProject.lastOpenedAt);
   assert.equal((await restarted.projects.getActive())?.id, project.id);
 
-  const history = new JsonScanHistoryRepository(historyPath);
+  const history = new SqliteScanHistoryRepository(persistenceConnection.db);
   const scans = new ScanManagementService(restarted.projects, history);
   const graphProvider = new InMemoryGraphProvider();
   const analyses = new AnalysisManagementService(
@@ -247,7 +261,7 @@ try {
   assert.ok(scanProgress.includes('initializing'));
   assert.ok(scanProgress.includes('finalizing'));
   assert.equal(
-    (await new JsonScanHistoryRepository(historyPath).getLatest(project.id))?.id,
+    (await new SqliteScanHistoryRepository(persistenceConnection.db).getLatest(project.id))?.id,
     scan.id,
   );
 
@@ -434,12 +448,16 @@ try {
     'project removal should dispose its in-memory graph',
   );
   assert.equal(await restarted.projects.getById(project.id), null);
-  assert.equal(await new JsonScanHistoryRepository(historyPath).getLatest(project.id), null);
+  assert.equal(
+    await new SqliteScanHistoryRepository(persistenceConnection.db).getLatest(project.id),
+    null,
+  );
   assert.equal((await readFile(sourceFiles[0], 'utf8')).startsWith('import '), true);
 
   console.log(
     `Desktop workflow integration passed: import/restart, ${scan.filesDiscovered} real files scanned across ${analysis.languageCoverage.length} language coverage rows, graph ${generationReport.totalNodes} nodes/${generationReport.totalEdges} edges/${generationReport.cycleCount} cycle(s) from the real circular-dependency fixture, local dependency resolution, scan cancellation, history persistence, and source-file integrity.`,
   );
 } finally {
+  persistenceConnection?.close();
   await rm(temporaryRoot, { recursive: true, force: true });
 }

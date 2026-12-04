@@ -19,6 +19,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@repolens/shared": "^0.1.0",
+    "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4"
   },
   "devDependencies": {

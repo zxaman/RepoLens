@@ -21,7 +21,7 @@ Run this from the repository root. `npm start` (or `npm run dev:web`) is an opti
 npm run dev:desktop
 ```
 
-This builds shared packages and the Electron main/preload code, starts the Angular renderer, then opens Electron. A graphical desktop session and a successful download of the Electron binary are required. The repository currently has no packaged installer; cross-platform packaging is a later milestone.
+This builds shared packages and the Electron main/preload code, starts the Angular renderer, then opens Electron. A graphical desktop session and a successful download of the Electron binary are required. On first launch, the app opens `repolens.sqlite` in Electron `userData` and imports any earlier project/settings/scan-history JSON stores. The database is never created in the imported repository. The repository currently has no packaged installer; cross-platform packaging and packaged native-driver verification remain later release gates. See [Persistence](PERSISTENCE.md).
 
 ## CLI
 

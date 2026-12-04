@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased] — v0.6.0 SQLite persistence
+
+### Added
+
+- A versioned Drizzle schema and `better-sqlite3` connection stored under Electron `userData`, with transactional `PRAGMA user_version` migrations, WAL, foreign-key enforcement, busy timeout, and restrictive POSIX file permissions.
+- Typed SQLite repository adapters for projects, singleton app settings/active-project state, and normalized scan-history summaries, language statistics, technology evidence, and warnings. History remains capped at 50 records per project.
+- An idempotent, single-transaction migration of the legacy JSON project registry, settings, and scan history. Valid legacy files remain as recovery copies; malformed files use the existing quarantine behavior.
+- SQLite migration, repository, retention/cascade, and restart tests. The mixed-language desktop workflow now uses SQLite and reopens the database between service sessions.
+- [Persistence documentation](docs/PERSISTENCE.md) covering data-at-rest, recovery, migration, privacy, and the correctness gates for future incremental indexing.
+
+### Scope and limitations
+
+- SQLite stores project registrations, settings, and bounded scan summaries only. Full scan inventories and file hashes, source text, analysis/IR, and graph data remain transient; incremental indexing is not implemented.
+- SQLite repository tests and the mixed-language workflow run in Node. Native Electron GUI behavior and installer/ASAR packaging are not verified.
+
+### Verification
+
+- `npm test` passed: 45 Vitest files / 176 tests, 8 Angular spec files / 37 tests, emitted worker smoke, and SQLite-backed mixed-language workflow. The worker loaded all four Tree-sitter grammars; the workflow scanned 9 fixture files across 5 language coverage rows and generated a 22-node / 32-edge graph with 1 cycle after reopening the database.
+- `npm run typecheck`, `npm run build`, `npm run lint`, `npm run format:check`, and `git diff --check` passed. The production build retains non-fatal Angular initial-bundle/style budget warnings.
+- `npm ci --ignore-scripts` passed; npm reports 15 dependency audit findings (13 moderate, 1 high, 1 critical). No audit fix or unrelated dependency upgrade was applied.
+
 ## [Unreleased] — Phase 8 language-neutral analysis integration
 
 ### Added
@@ -42,7 +63,7 @@
 ### Scope and limitations
 
 - Only Phase 4 evidence is used. Graphs do not infer calls, inheritance, API routes, or database models. The renderer retains a validated full snapshot for the overview; Complete Architecture and Clustered Architecture use deterministic path-module positions at every size. The optional Force-Directed layout uses cancellable worker-backed fCoSE through 2,500 nodes and deterministic positions above that threshold. All records remain in the master graph. Optional 3D remains unevaluated, and a CLI graph command is not included.
-- Graphs are transient and bounded in memory. SVG/PNG can export the current or complete graph; JSON exports the complete graph. GraphML, persistence/SQLite/Drizzle, incremental indexing, report/ZIP export, and change-impact analysis are not implemented. The core engine supports cancellation, but the desktop generation action has no graph-specific cancel control.
+- Graphs remain transient and bounded in memory; SQLite introduced in v0.6 stores project/settings/history data only, not graph snapshots. SVG/PNG can export the current or complete graph; JSON exports the complete graph. GraphML, incremental indexing, report/ZIP export, and change-impact analysis are not implemented. The core engine supports cancellation, but the desktop generation action has no graph-specific cancel control.
 - Automated verification does not replace the outstanding supported-platform Electron GUI/native-picker/graph-generation smoke test.
 
 ### Verification

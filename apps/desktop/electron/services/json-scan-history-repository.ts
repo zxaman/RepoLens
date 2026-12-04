@@ -6,7 +6,7 @@ import type { ScanHistoryRepository } from './scan-history-repository.js';
 
 const HISTORY_PER_PROJECT_LIMIT = 50;
 
-const scanHistoryFileSchema = z
+export const scanHistoryFileSchema = z
   .object({
     version: z.literal(1),
     projects: z.record(z.uuid(), z.array(scanHistoryItemSchema)),
@@ -26,9 +26,9 @@ const scanHistoryFileSchema = z
     }
   });
 
-type ScanHistoryFile = z.infer<typeof scanHistoryFileSchema>;
+export type ScanHistoryFile = z.infer<typeof scanHistoryFileSchema>;
 
-function emptyHistory(): ScanHistoryFile {
+export function emptyScanHistoryFile(): ScanHistoryFile {
   return { version: 1, projects: {} };
 }
 
@@ -86,7 +86,12 @@ export class JsonScanHistoryRepository implements ScanHistoryRepository {
   }
 
   private readHistory(): Promise<ScanHistoryFile> {
-    return readValidatedJson(this.filePath, scanHistoryFileSchema, emptyHistory(), 'scan history');
+    return readValidatedJson(
+      this.filePath,
+      scanHistoryFileSchema,
+      emptyScanHistoryFile(),
+      'scan history',
+    );
   }
 
   private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
