@@ -47,7 +47,7 @@ npm ci
 npm run dev:desktop
 ```
 
-`npm run dev:desktop` builds the workspace packages and Electron code, starts the Angular renderer locally, then opens it in a separate RepoLens Electron window. Use that desktop window to import a folder. The `http://localhost:4200/` address printed by Angular is only the renderer server that Electron loads; opening it in a browser does not provide the native project-management bridge. Keep the command running and wait for the Electron window—Angular's first development build can take a couple of minutes. A graphical desktop session and Electron's native binary are required. Rerun `npm ci` after pulling dependency updates; the desktop startup guard checks Cytoscape, fCoSE, Tree-sitter runtime, and the four required WASM grammars. This confirms installed runtime assets, not the contents of an installer/ASAR build.
+`npm run dev:desktop` builds the workspace packages and Electron code, starts the Angular renderer locally, then opens it in a separate RepoLens Electron window. Use that desktop window to import a folder. The `http://localhost:4200/` address printed by Angular is only the renderer server that Electron loads; opening it in a browser does not provide the native project-management bridge. Keep the command running and wait for the Electron window—Angular's first development build can take a couple of minutes. A graphical desktop session and Electron's native binary are required. Rerun `npm ci` after pulling dependency updates; the desktop startup guard checks Cytoscape, fCoSE, the SQLite driver/Drizzle adapter, Tree-sitter runtime, and the four required WASM grammars. This confirms installed runtime assets, not the contents of an installer/ASAR build.
 
 ## Development and validation
 

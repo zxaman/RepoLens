@@ -6,6 +6,10 @@ import { verifyDesktopDependencies } from './desktop-dependencies.mjs';
 
 const repositoryRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const requireDesktopPackage = createRequire(resolve(repositoryRoot, 'apps/desktop/package.json'));
+const requireDatabasePackage = createRequire(
+  resolve(repositoryRoot, 'packages/database/package.json'),
+);
+const databaseDependencies = new Set(['better-sqlite3', 'drizzle-orm/better-sqlite3']);
 const rendererUrl = 'http://127.0.0.1:4200/';
 const rendererStartupTimeoutMilliseconds = 5 * 60_000;
 const children = new Set();
@@ -89,7 +93,11 @@ process.on('SIGTERM', () => {
 });
 
 try {
-  verifyDesktopDependencies((packageName) => requireDesktopPackage.resolve(packageName));
+  verifyDesktopDependencies((packageName) =>
+    databaseDependencies.has(packageName)
+      ? requireDatabasePackage.resolve(packageName)
+      : requireDesktopPackage.resolve(packageName),
+  );
   await runNpm(['run', 'build:packages']);
   await runNpm(['run', 'build:electron', '--workspace=@repolens/desktop']);
 

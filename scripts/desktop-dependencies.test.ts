@@ -14,6 +14,8 @@ describe('desktop development dependencies', () => {
     expect(resolvePackage.mock.calls).toEqual([
       ['cytoscape'],
       ['cytoscape-fcose'],
+      ['better-sqlite3'],
+      ['drizzle-orm/better-sqlite3'],
       ['@vscode/tree-sitter-wasm'],
     ]);
     expect(fileExists.mock.calls.map(([path]) => path)).toEqual([
@@ -22,6 +24,19 @@ describe('desktop development dependencies', () => {
       '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-go.wasm',
       '/node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-rust.wasm',
     ]);
+  });
+
+  it('recommends reinstalling dependencies when SQLite runtime packages are missing', () => {
+    const resolvePackage = vi.fn((packageName: string): string => {
+      if (packageName === 'better-sqlite3') {
+        throw new Error('package not installed');
+      }
+      return `/node_modules/${packageName}`;
+    });
+
+    expect(() => verifyDesktopDependencies(resolvePackage, () => true)).toThrow(
+      /"better-sqlite3".*npm ci.*npm run dev:desktop/,
+    );
   });
 
   it('recommends reinstalling dependencies when fCoSE is missing', () => {

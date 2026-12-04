@@ -199,6 +199,36 @@ describe('Analysis IR graph compatibility boundary', () => {
     });
   });
 
+  it('preserves the valid constructor kind without an Object prototype collision', async () => {
+    const constructorSymbol = {
+      id: 'symbol:src/a.py#constructor:A',
+      name: 'A',
+      kind: 'constructor',
+      language: 'python',
+      sourceFileId: 'file:src/a.py',
+      startLine: 3,
+      startColumn: 1,
+      endLine: 3,
+      endColumn: 10,
+      exported: null,
+      visibility: 'unknown',
+    };
+    const ir = analysisIRSchema.parse({
+      ...analysisIR,
+      symbols: [...analysisIR.symbols, constructorSymbol],
+    });
+
+    const projection = projectAnalysisIRToGraphInput(ir);
+    expect(projection.analysis.symbols).toContainEqual(
+      expect.objectContaining({ id: constructorSymbol.id, kind: 'constructor' }),
+    );
+
+    const graph = await buildProjectGraph(projection.analysis);
+    expect(
+      graph.toExport().nodes.find((node) => node.symbolId === constructorSymbol.id),
+    ).toMatchObject({ type: 'function', symbolKind: 'constructor' });
+  });
+
   it('preserves a unique TypeScript path-alias resolution from the validated legacy pass', async () => {
     const aliasImportId = 'legacy:alias-import';
     const aliasIR = analysisIRSchema.parse({
